@@ -151,8 +151,20 @@ export function classifyStatus(snapshot: HttpResponseSnapshot, siteLabel: string
   return null;
 }
 
-/** Look for credential error strings in a plain-text/JSON body (Gelbooru style). */
-export function detectAuthWordsInBody(body: string): AdapterFailure | null {
+/**
+ * Look for error strings in a plain-text/JSON body (Gelbooru style).
+ *
+ * Two classes of string are treated differently:
+ *
+ * - Credential complaints ("invalid api key", "user not found") arrive with a
+ *   200 from several DAPI forks, so they are always worth reading.
+ * - Status words ("banned", "too many requests", "slow down") also occur in
+ *   perfectly healthy payloads: Danbooru sends `"is_banned": false` on every
+ *   post, and e621 writes "slow down" inside ordinary description text. Trusting
+ *   them on a successful response turned whole listings into "blocked", so they
+ *   are only honoured when the request itself failed.
+ */
+export function detectAuthWordsInBody(body: string, status?: number | null): AdapterFailure | null {
   const text = body.toLowerCase();
   if (!text) return null;
   if (/invalid api key|incorrect api key|api key (?:is )?(?:invalid|not valid|missing)/.test(text)) {
@@ -169,6 +181,7 @@ export function detectAuthWordsInBody(body: string): AdapterFailure | null {
       hint: 'Gelbooru and derivatives authenticate with api_key + user_id together.',
     };
   }
+  if (!isFailureStatus(status)) return null;
   if (/banned|blacklisted|blocked for abuse/.test(text)) {
     return { kind: 'blocked', message: 'The site reports this client/account as blocked' };
   }
@@ -176,6 +189,12 @@ export function detectAuthWordsInBody(body: string): AdapterFailure | null {
     return { kind: 'rate-limited', message: 'The site asked the client to slow down' };
   }
   return null;
+}
+
+/** True for 4xx/5xx, and for unknown statuses (legacy callers without a status). */
+function isFailureStatus(status: number | null | undefined): boolean {
+  if (status === null || status === undefined) return true;
+  return status < 200 || status >= 400;
 }
 
 /**

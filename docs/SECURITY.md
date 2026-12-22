@@ -76,11 +76,18 @@ These are hard rules for the codebase (any change that breaks them is a bug):
 | Permission | Reason |
 | --- | --- |
 | `storage` | Persist server profiles, settings and the queue |
+| `sidePanel` | Host the docked panel (the default toolbar surface; Settings can switch back to the popup) |
 | `downloads` | Save post files through the browser's download manager |
 | `declarativeNetRequest` | Rewrite the `User-Agent` header for API requests to saved hosts (e621/Danbooru policies require a descriptive, non-browser UA, which `fetch` cannot set) |
 | `activeTab` | The popup reads the current tab's URL to detect the site/post |
 | Host permissions (`e621.net`, `e926.net`, `*.e621.net`, `*.donmai.us`, `danbooru.donmai.us`, `gelbooru.com`, `www.gelbooru.com`, `*.gelbooru.com`) | Talk to the documented APIs of the supported sites |
 | `optional_host_permissions: https://*/*` | Only requested when you add a custom/fork instance; requested on demand via `chrome.permissions.request` and revocable from `chrome://extensions` |
+
+Privileged messages are limited to the extension's own pages: `servers/export`
+and `servers/import` with secrets, and `servers/clearCredentials`, are refused when
+the sender is a content script (`needsTrustedSender` / `isTrustedSender` in
+`src/core/messages.ts`). A content script runs beside untrusted page code, so its
+messages are treated as attacker-crafted.
 
 User-Agent rewriting rules are scoped to `resourceTypes: ['xmlhttprequest']` and
 to the exact hosts of your saved servers. They are rebuilt from the saved profiles

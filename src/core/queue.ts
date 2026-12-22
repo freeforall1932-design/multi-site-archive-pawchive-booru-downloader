@@ -98,14 +98,26 @@ export class DownloadQueue {
   private loaded = false;
   private readonly listeners = new Set<(summary: QueueSummary, items: QueueItem[]) => void>();
   private readonly now: () => number;
+  /** Rows the user cancelled while a worker was already downloading them. */
+  private readonly canceledIds = new Set<string>();
 
   constructor(private readonly deps: QueueDeps) {
     this.now = deps.now ?? (() => Date.now());
+    // Read the persisted rows as soon as the queue exists. Without this an idle
+    // worker answered `queue/list` from an empty array until something else
+    // touched the queue, so a restart looked like "the list was cleared".
+    void this.ensureLoaded();
   }
 
   // ------------------------------------------------------------------ state
 
-  private async ensureLoaded(): Promise<void> {
+  /**
+   * Make sure the persisted rows are in memory.
+   *
+   * Public because the message router serves `queue/list` synchronously; it
+   * awaits this before reading `list()`/`summary()`.
+   */
+  async ensureLoaded(): Promise<void> {
     if (this.loaded) return;
     const stored = (await this.deps.storage.get<unknown>(STORAGE_KEYS.queue)) as
       | { items?: QueueItem[]; paused?: boolean }
@@ -256,6 +268,10 @@ export class DownloadQueue {
     await this.ensureLoaded();
     const item = this.items.find((entry) => entry.id === itemId);
     if (!item || item.status === 'done') return;
+    // Remember that this row was cancelled on purpose: the worker's `finally`
+    // used to overwrite the status with `done` when the in-flight download
+    // finished, so a cancelled row claimed to be saved.
+    this.canceledIds.add(itemId);
     item.status = 'canceled';
     item.updatedAt = new Date(this.now()).toISOString();
     // A canceled link row puts its link back to "new" so the Links tab can queue
@@ -357,11 +373,21 @@ export class DownloadQueue {
       if (!next) return;
       next.status = 'running';
       next.attempts += 1;
+      this.canceledIds.delete(next.id);
       next.updatedAt = new Date(this.now()).toISOString();
       this.emit();
 
       try {
         const outcome = await this.processItem(next, settings);
+        if (this.canceledIds.has(next.id)) {
+          // The download may well have finished, but the user said stop: record
+          // what happened without claiming the row succeeded.
+          next.status = 'canceled';
+          next.filename = null;
+          next.bytes = null;
+          await this.syncLinkRow(next, 'new', { error: 'Cancelled while downloading' });
+          continue;
+        }
         next.status = 'done';
         next.filename = outcome.filename;
         next.bytes = outcome.bytes;

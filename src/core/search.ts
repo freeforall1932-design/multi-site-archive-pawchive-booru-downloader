@@ -53,7 +53,10 @@ function tokenize(value: string | undefined): string[] {
  */
 export function composeSearchTags(input: SearchTagInput): ComposedSearch {
   const requested = tokenize(input.tags);
-  const suffix = tokenize(input.globalSuffix).filter((token) => !NEGATIVE.test(token));
+  // A suffix the user typed as `-gore` is an exclusion; keeping it in the
+  // positive list (or dropping it) silently widened the search.
+  const suffix = tokenize(input.globalSuffix);
+  const suffixNegatives = suffix.filter((token) => NEGATIVE.test(token));
   const blacklist = tokenize(input.blacklist).map((token) => token.replace(/^-+/, '')).filter(Boolean);
 
   const lowered = (value: string) => value.toLowerCase();
@@ -72,7 +75,11 @@ export function composeSearchTags(input: SearchTagInput): ComposedSearch {
 
   const negatives: string[] = [];
   const seenNegatives = new Set<string>();
-  for (const token of [...requested.filter((entry) => NEGATIVE.test(entry)), ...blacklist.map((entry) => `-${entry}`)]) {
+  for (const token of [
+    ...requested.filter((entry) => NEGATIVE.test(entry)),
+    ...suffixNegatives,
+    ...blacklist.map((entry) => `-${entry}`),
+  ]) {
     const bare = token.replace(/^-+/, '');
     const key = lowered(bare);
     if (seenNegatives.has(key)) continue;
@@ -84,7 +91,7 @@ export function composeSearchTags(input: SearchTagInput): ComposedSearch {
   return {
     tags: all.join(' ').trim(),
     requested,
-    appended: suffix,
+    appended: suffix.filter((token) => !NEGATIVE.test(token)),
     excluded: negatives.map((token) => token.replace(/^-+/, '')),
     empty: all.length === 0,
   };

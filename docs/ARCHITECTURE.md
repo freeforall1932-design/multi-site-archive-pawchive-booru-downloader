@@ -227,6 +227,11 @@ queue/run → worker loop (maxConcurrency)
              → Downloader.download → status done/failed/skipped + error kind
 ```
 
+The one documented exception to "the UI never branches on site type" is the
+Links tab: creator archives (Kemono / Coomer / Pawchive) are collected by
+`ARCHIVE_SITE_TYPES` in `src/panel/panel.ts`, because they are not tag boorus and
+their navigation model is different.
+
 **Mirror-link collection** (the Links tab)
 
 ```

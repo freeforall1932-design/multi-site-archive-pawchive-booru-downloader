@@ -13,6 +13,7 @@
  * Usage: node scripts/build.mjs && node scripts/smoke-dist.mjs
  */
 import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
 import path from 'node:path';
 
 const root = process.cwd();
@@ -234,6 +235,20 @@ async function main() {
     manifest.action?.default_popup === undefined && manifest.action?.default_title.length > 0,
   );
   check('service worker file exists', await exists('dist/background/service-worker.js'));
+  // Content scripts are classic scripts: a stray `export {};` aborts parsing in
+  // Chrome and the post-page button silently never appears.
+  for (const script of [...new Set((manifest.content_scripts ?? []).flatMap((entry) => entry.js ?? []))]) {
+    const source = await readFile(path.join(root, 'dist', script), 'utf8');
+    let parses = true;
+    let error = '';
+    try {
+      new vm.Script(source, { filename: script });
+    } catch (parseError) {
+      parses = false;
+      error = String(parseError?.message ?? parseError);
+    }
+    check(`content script ${script} parses as a classic script`, parses, error);
+  }
   check('side panel files exist', (await exists('dist/panel/panel.html')) && (await exists('dist/panel/panel.js')) && (await exists('dist/panel/panel.css')));
   check('popup + options files exist', (await exists('dist/popup/popup.html')) && (await exists('dist/options/options.html')));
   check('icons exist', (await exists('dist/icons/icon16.png')) && (await exists('dist/icons/icon128.png')));

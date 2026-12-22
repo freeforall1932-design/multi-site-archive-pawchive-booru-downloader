@@ -18,6 +18,7 @@ import {
   linkLabel,
   mirrorLinkId,
   parseLinkExport,
+  normalizeLinkUrl,
 } from '../../src/core/links.js';
 import { MirrorLinkStore } from '../../src/core/link-store.js';
 import { MemoryStorageArea } from '../../src/core/storage.js';
@@ -93,9 +94,17 @@ describe('mirror link rules', () => {
     expect(classifyMirrorLink('ftp://example.com/file.zip', { ownHosts }).ok).toBe(false);
   });
 
-  it('normalises entities, fragments and trailing punctuation', () => {
-    const urls = extractUrlsFromHtml('<a href="https://mega.nz/file/x&amp;y#frag">x</a>.');
-    expect(urls).toEqual(['https://mega.nz/file/x&y']);
+  it('normalises entities and trailing punctuation', () => {
+    const urls = extractUrlsFromHtml('<a href="https://example.com/gallery/x&amp;y">x</a>.');
+    expect(urls).toEqual(['https://example.com/gallery/x&y']);
+  });
+
+  it('keeps the fragment, because Mega and Proton keys live there', () => {
+    const urls = extractUrlsFromHtml('<a href="https://mega.nz/file/abc#key123">M</a>');
+    expect(urls).toEqual(['https://mega.nz/file/abc#key123']);
+    expect(normalizeLinkUrl('https://mega.nz/file/abc#key123')).toBe('https://mega.nz/file/abc#key123');
+    // Two files from the same folder must not collapse into one link.
+    expect(normalizeLinkUrl('https://mega.nz/file/a#one')).not.toBe(normalizeLinkUrl('https://mega.nz/file/a#two'));
   });
 });
 

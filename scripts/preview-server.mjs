@@ -85,8 +85,12 @@ const server = createServer(async (req, res) => {
 
     const candidate = path.join(root, pathname.replace(/^\/+/, ''));
     const normalized = path.normalize(candidate);
-    if (!normalized.startsWith(root)) {
-      res.writeHead(403).end('forbidden');
+    // Only the built UI and the harness page are public. Serving the repository
+    // root exposed `.git/`, `reference/` and the sources on the LAN.
+    const publicRoots = ['dist', 'dev'].map((dir) => path.join(root, dir));
+    const allowed = publicRoots.some((base) => normalized === base || normalized.startsWith(`${base}${path.sep}`));
+    if (!allowed) {
+      res.writeHead(403, { 'content-type': 'text/plain' }).end('forbidden');
       return;
     }
     const info = await stat(normalized).catch(() => null);

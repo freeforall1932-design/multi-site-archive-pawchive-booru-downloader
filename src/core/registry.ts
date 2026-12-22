@@ -93,12 +93,47 @@ export function detectRoute(url: string, servers: ServerConfig[] = []): RouteMat
     if (!adapter) continue;
     const route = adapter.matchRoute(url);
     if (route) return { ...route, siteType: candidate.server.siteType, serverId: candidate.server.id };
+    // A self-hosted instance has a host the adapter's own patterns do not list,
+    // so `matchRoute` refuses it. The saved profile is the authority here: read
+    // the standard booru routes off the path instead of reporting "no site".
+    const generic = genericRouteFor(parsed, candidate.server.siteType);
+    if (generic) return { ...generic, serverId: candidate.server.id };
   }
 
   for (const adapter of registry.values()) {
     const route = adapter.matchRoute(url);
     if (route) return route;
   }
+  return null;
+}
+
+/**
+ * Path-based route for a saved, non-standard host.
+ *
+ * Covers the shapes every supported engine shares: `/posts/123`, `/post/123`,
+ * `/view/123`, Gelbooru's `index.php?page=post&s=view&id=123`, and the listing
+ * pages next to them (`/posts`, `/post`, `/index.php?page=post&s=list`).
+ */
+export function genericRouteFor(parsed: URL, siteType: string): RouteMatch | null {
+  const canonicalUrl = `${parsed.origin}${parsed.pathname}`;
+  const base = { siteType, tags: null, page: null, canonicalUrl } as const;
+  const page = parsed.searchParams.get('page');
+  const section = parsed.searchParams.get('s');
+  if (page === 'post' && section === 'view') {
+    const id = parsed.searchParams.get('id');
+    if (id && /^\d+$/.test(id)) return { ...base, kind: 'post', postId: id };
+  }
+  if (page === 'post' && section === 'list') {
+    return { ...base, kind: 'search', postId: null, tags: parsed.searchParams.get('tags') };
+  }
+  const segments = parsed.pathname.split('/').filter(Boolean);
+  if (segments.length >= 2 && ['post', 'posts', 'view'].includes(segments[0]!.toLowerCase()) && /^\d+$/.test(segments[1]!)) {
+    return { ...base, kind: 'post', postId: segments[1]! };
+  }
+  if (segments.length === 1 && ['post', 'posts'].includes(segments[0]!.toLowerCase())) {
+    return { ...base, kind: 'search', postId: null, tags: parsed.searchParams.get('tags') ?? parsed.searchParams.get('q') };
+  }
+  if (segments.length === 0) return { ...base, kind: 'index', postId: null };
   return null;
 }
 

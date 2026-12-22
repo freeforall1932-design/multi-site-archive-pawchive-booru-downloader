@@ -19,6 +19,8 @@ import type {
   ValidationResult,
 } from '../shared/types.js';
 import { h, clear, button } from '../ui/dom.js';
+import { originOf } from '../shared/util.js';
+import { captureFocus, restoreFocus, withFocus } from '../ui/focus.js';
 import { renderBrowse, type BrowseState } from '../ui/browse.js';
 import { renderDiagnostics, copyDiagnostics } from '../ui/diagnostics-view.js';
 import { renderQueue, type QueueState } from '../ui/queue-view.js';
@@ -138,6 +140,43 @@ function viewFromHash(): ViewName {
   return (known.includes(hash as ViewName) ? hash : 'servers') as ViewName;
 }
 
+/**
+ * Views are rebuilt from state on every change, so a keystroke used to detach the
+ * focused input; these wrappers keep focus and the caret in place (ui/focus.ts).
+ */
+async function render(): Promise<void> {
+  const snapshot = captureFocus(root);
+  try {
+    await renderNow();
+  } finally {
+    restoreFocus(root, snapshot);
+  }
+}
+
+function renderServers(): void {
+  withFocus(root, renderServersNow);
+}
+
+function renderEditor(): void {
+  withFocus(root, renderEditorNow);
+}
+
+function renderBrowseView(): void {
+  withFocus(root, renderBrowseViewNow);
+}
+
+function renderQueueView(): void {
+  withFocus(root, renderQueueViewNow);
+}
+
+function renderSettingsView(): void {
+  withFocus(root, renderSettingsViewNow);
+}
+
+function renderDiagnosticsView(): Promise<void> {
+  return renderDiagnosticsViewNow();
+}
+
 function renderNav(): void {
   const nav = document.getElementById('nav') as HTMLElement;
   clear(nav);
@@ -188,7 +227,7 @@ function renderNav(): void {
 
 // --------------------------------------------------------------------- render
 
-async function render(): Promise<void> {
+async function renderNow(): Promise<void> {
   root.replaceChildren();
   switch (state.view) {
     case 'servers':
@@ -208,7 +247,7 @@ async function render(): Promise<void> {
   }
 }
 
-function renderServers(): void {
+function renderServersNow(): void {
   const listState: ServerListState = {
     servers: state.servers,
     adapters: state.adapters,
@@ -262,7 +301,7 @@ function renderServers(): void {
   });
 }
 
-function renderEditor(): void {
+function renderEditorNow(): void {
   const editor = state.editor;
   if (!editor) {
     void navigate('servers');
@@ -377,7 +416,7 @@ function renderEditor(): void {
   });
 }
 
-function renderBrowseView(): void {
+function renderBrowseViewNow(): void {
   const browseState: BrowseState = {
     servers: state.servers,
     adapters: state.adapters,
@@ -524,7 +563,7 @@ async function runSearch(reset: boolean): Promise<void> {
   renderBrowseView();
 }
 
-function renderQueueView(): void {
+function renderQueueViewNow(): void {
   const queueState: QueueState = {
     summary: state.queue.summary,
     items: state.queue.items,
@@ -561,7 +600,7 @@ function renderQueueView(): void {
   });
 }
 
-function renderSettingsView(): void {
+function renderSettingsViewNow(): void {
   if (!state.settings) return;
   void refreshHistoryCounts();
   const settingsState: SettingsState = {
@@ -662,7 +701,7 @@ function renderSettingsView(): void {
   });
 }
 
-async function renderDiagnosticsView(): Promise<void> {
+async function renderDiagnosticsViewNow(): Promise<void> {
   if (!state.diagnostics) {
     state.diagnostics = await send<DiagnosticsInfo>({ type: 'diagnostics/info' });
   }
@@ -727,7 +766,8 @@ async function refreshServers(): Promise<void> {
     if (!state.browse.serverId || !servers.some((entry) => entry.id === state.browse.serverId)) {
       state.browse.serverId = servers.find((entry) => entry.isDefault)?.id ?? servers[0]?.id ?? null;
     }
-    state.hostAccess = servers.length ? { origin: new URL(servers[0]!.baseUrl).origin, granted: await platform.permissions.contains(new URL(servers[0]!.baseUrl).origin) } : null;
+    const primaryOrigin = servers[0] ? originOf(servers[0].baseUrl) : '';
+    state.hostAccess = primaryOrigin ? { origin: primaryOrigin, granted: await platform.permissions.contains(primaryOrigin) } : null;
   }
   renderNav();
   await render();

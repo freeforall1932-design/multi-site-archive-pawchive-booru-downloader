@@ -104,8 +104,9 @@ export function normalizeLinkUrl(raw: string, baseUrl?: string | null): string |
     const url = new URL(cleaned, baseUrl ?? undefined);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
     if (!url.hostname) return null;
-    // Fragments are navigation, not file identity; the query often is (id=…).
-    url.hash = '';
+    // Keep the fragment: on Mega and some Proton links the key lives there
+    // (`mega.nz/file/<id>#<key>`, legacy `#!<id>!<key>`), so dropping it made the
+    // collected link undownloadable and merged different files into one entry.
     return url.toString();
   } catch {
     return null;

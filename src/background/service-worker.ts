@@ -12,7 +12,7 @@
 import { registerBuiltinAdapters } from '../adapters/index.js';
 import { BooruClient } from '../core/client.js';
 import { ChromeDownloader } from '../core/downloads.js';
-import type { UiRequest } from '../core/messages.js';
+import { isTrustedSender, needsTrustedSender, type UiRequest } from '../core/messages.js';
 import { DownloadHistoryStore, SearchHistoryStore } from '../core/history.js';
 import { MirrorLinkStore } from '../core/link-store.js';
 import { TaskStore } from '../core/task-store.js';
@@ -139,10 +139,22 @@ globalThis.chrome?.storage?.onChanged?.addListener((changes, areaName) => {
   }
 });
 
-globalThis.chrome?.runtime?.onMessage?.addListener((message, _sender, sendResponse) => {
+globalThis.chrome?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
   const request = message as UiRequest;
   if (!request || typeof request !== 'object' || typeof (request as { type?: unknown }).type !== 'string') {
     return false;
+  }
+  if (needsTrustedSender(request) && !isTrustedSender(sender, globalThis.chrome!.runtime.getURL(''), globalThis.chrome!.runtime.id)) {
+    // Coming from a content script: the page next to it may be hostile.
+    sendResponse({
+      ok: false,
+      error: {
+        kind: 'blocked' as const,
+        message: 'This request is only accepted from the extension’s own pages',
+        hint: 'Open the side panel or the options page and try again.',
+      },
+    });
+    return true;
   }
   void handle(request).then(sendResponse);
   return true; // keep the message channel open for the async response

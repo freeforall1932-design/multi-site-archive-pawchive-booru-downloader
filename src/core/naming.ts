@@ -118,7 +118,10 @@ export function buildDownloadPath(input: NamingInput, now = new Date()): Downloa
   const renderedLength = renderedName.length;
   if (renderedLength > MAX_FILENAME_LENGTH) {
     const keep = MAX_FILENAME_LENGTH - (ext ? ext.length + 1 : 0);
-    filename = `${filename.slice(0, Math.max(1, keep)).trim()}.${ext}`;
+    const truncated = filename.slice(0, Math.max(1, keep)).trim();
+    // Only append the extension if the truncated name does not already carry it,
+    // otherwise the file landed on disk as `name.jpg.jpg`.
+    filename = ext && !hasExtension(truncated, ext) ? `${truncated}.${ext}` : truncated;
   }
   if (renderedLength > filename.length || renderedName !== filename.replace(new RegExp(`\\.${ext}$`), '')) {
     warnings.push('Filename was shortened (illegal characters or length) to keep the download path portable.');

@@ -41,16 +41,41 @@ collector (`0.2.x`).
 | Popup + content-script download button | ✅ | `src/popup/popup.ts`, `src/content/post-button.ts` |
 | Diagnostics + credential-free traces | ✅ | `src/ui/diagnostics-view.ts`, `src/core/router.ts` |
 | Offline preview harness + mock booru | ✅ | `dev/preview/`, `src/preview/`, `scripts/preview-server.mjs` |
-| Tests for adapters and shared logic | ✅ | `tests/` — 478 tests, all passing (incl. the mirror-link rules, the task/package round-trip and panel logic) |
+| Tests for adapters and shared logic | ✅ | `tests/` — 533 tests across 25 files, all passing (incl. the e621 2026 format, the failure-word rules, Pawchive file hosts, queue persistence, focus retention and panel logic) |
 | Docs | ✅ | `README.md`, `docs/{SIDEPANEL,ARCHITECTURE,ADAPTER_CONTRACT,SECURITY,MANUAL_TESTS,WORKLIST}.md`, `userscripts/README.md` |
+
+### Fixed in the 2026-12 review pass
+
+| Fix | Where |
+| --- | --- |
+| e621's 2026 post format (`files`, `stats`, flat `tags`, `mode=extended`) is parsed alongside the legacy shape | `src/adapters/e621.ts`, `tests/adapters/e621-format.test.ts` |
+| Error words ("banned", "slow down") no longer fail a *successful* response (Danbooru sends `is_banned: false` on every post) | `src/adapters/base.ts` + the five adapters that scan bodies, `tests/adapters/failure-words.test.ts` |
+| Gelbooru `pid` is zero-based, so page 1 is the newest page again | `src/adapters/gelbooru.ts`, `tests/adapters/gelbooru.test.ts` |
+| Pawchive: per-file `server` host, `preview_only` + `temp_url`, deferred files without a path | `src/adapters/kemono.ts`, `tests/adapters/pawchive-files.test.ts` |
+| Content scripts are compiled as classic scripts (no stray `export {};`), enforced by the build and the smoke test | `scripts/build.mjs`, `scripts/content-script.mjs`, `tests/core/content-script.test.ts` |
+| Focus and caret survive the re-render (typing a tag, the API key, the Links query, the options filter) | `src/ui/focus.ts`, `src/panel/panel.ts`, `src/options/options.ts`, `tests/core/focus.test.ts` |
+| Queue rows are visible after a worker restart; a cancelled row stays cancelled | `src/core/queue.ts`, `src/core/router.ts`, `tests/core/queue-restart.test.ts` |
+| Mega/Proton fragments are kept, so the key survives collection | `src/core/links.ts`, `tests/core/links.test.ts` |
+| Base URLs are validated at save time; typo repairs; the panel no longer crashes on a stored bad URL | `src/core/servers.ts`, `src/shared/util.ts`, `src/adapters/hydrus.ts`, `tests/core/servers-url.test.ts` |
+| Self-hosted instances are route-detected from the saved profile | `src/core/registry.ts`, `tests/core/registry-generic.test.ts` |
+| One-off downloads are remembered; task run history no longer doubles; a failed rescan post stays unscanned | `src/core/router.ts`, `src/core/tasks.ts`, `tests/core/router-regressions.test.ts` |
+| Secret export/credential wiping are limited to extension pages | `src/core/messages.ts`, `src/background/service-worker.ts`, `tests/core/messages-trust.test.ts` |
+| `-gore` in the global suffix stays an exclusion; `{ext}` is not doubled when a name is truncated; history writes are serialised; the blob fallback fails with a message instead of a `TypeError` | `src/core/settings.ts`, `src/core/naming.ts`, `src/core/history.ts`, `src/core/downloads.ts` |
+| The preview server only serves `dist/` and `dev/` (no `.git/` or `reference/` over the LAN) | `scripts/preview-server.mjs` |
+
+Still open (deliberately): download completion is reported from
+`chrome.downloads.onChanged` rather than at request time, a bounded/time-sliced
+rescan for large creators, and per-site golden fixtures recorded from the live
+APIs.
 
 ### Verification snapshot
 
 ```
 npm run typecheck   → clean (src + tests, strict TS, noUncheckedIndexedAccess)
-npm test            → 478 passed (15 files)
+npm test            → 533 passed (25 files)
 npm run build       → dist/ with manifest, 4 icons, build-info.json
-npm run smoke       → 91/91 checks against the built dist/ bundle (incl. booting
+npm run smoke       → 92/92 checks against the built dist/ bundle (including
+                      "content script parses as a classic script") (incl. booting
                       the built panel bundle, driving a query and a full
                       mirror-link collection through it, walking all five panel
                       tabs incl. Links, exporting a task package and reading it

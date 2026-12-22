@@ -77,8 +77,25 @@ export class ChromeDownloader implements Downloader {
 
   constructor(options: ChromeDownloaderOptions = {}) {
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
-    this.createObjectUrl = options.createObjectUrl ?? ((blob) => URL.createObjectURL(blob));
-    this.revokeObjectUrl = options.revokeObjectUrl ?? ((url) => URL.revokeObjectURL(url));
+    // `URL.createObjectURL` does not exist in extension service workers (only in
+    // windows and dedicated workers), so calling it blindly turned the documented
+    // fallback into a TypeError. Fail with a real message instead.
+    this.createObjectUrl =
+      options.createObjectUrl ??
+      ((blob) => {
+        if (typeof URL.createObjectURL !== 'function') {
+          throw new BooruError('This browser context cannot create blob URLs, so the download fallback is unavailable', {
+            kind: 'unsupported-site',
+            hint: 'Grant host access to the media host (Settings > Host access) so the download manager can fetch the file directly.',
+          });
+        }
+        return URL.createObjectURL(blob);
+      });
+    this.revokeObjectUrl =
+      options.revokeObjectUrl ??
+      ((url) => {
+        if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url);
+      });
   }
 
   async download(request: DownloadRequest): Promise<DownloadOutcome> {

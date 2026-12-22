@@ -35,6 +35,8 @@ function isHistoryEntry(value: unknown): value is DownloadHistoryEntry {
  */
 export class DownloadHistoryStore {
   private cache: DownloadHistoryEntry[] | null = null;
+  /** Tail of the write chain, so overlapping writes cannot drop each other. */
+  private writeChain: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly area: StorageArea) {}
 
@@ -63,29 +65,52 @@ export class DownloadHistoryStore {
     return map;
   }
 
-  /** Record a download; re-downloading the same post refreshes its entry. */
+  /**
+   * Record a download; re-downloading the same post refreshes its entry.
+   *
+   * Downloads settle in parallel, and every write replaces the whole array, so
+   * two `add()` calls that overlap used to keep only the last one (two files
+   * downloaded together, one remembered). Writes are serialised through a small
+   * chain - the same pattern the task store uses.
+   */
   async add(entry: DownloadHistoryEntry): Promise<void> {
-    const entries = await this.list();
-    const next = entries.filter((existing) => existing.key !== entry.key);
-    next.unshift({ ...entry });
-    this.cache = next.slice(0, MAX_HISTORY_ENTRIES);
-    await this.area.set(STORAGE_KEYS.history, this.cache);
+    return this.serialise(async () => {
+      const entries = await this.list();
+      const next = entries.filter((existing) => existing.key !== entry.key);
+      next.unshift({ ...entry });
+      this.cache = next.slice(0, MAX_HISTORY_ENTRIES);
+      await this.area.set(STORAGE_KEYS.history, this.cache);
+    });
+  }
+
+  /** Run a cache-mutating write after every write started before it. */
+  private serialise<T>(operation: () => Promise<T>): Promise<T> {
+    const next = this.writeChain.then(operation, operation);
+    this.writeChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
   }
 
   async remove(serverId: string, postId: string): Promise<number> {
-    const key = historyKey(serverId, postId);
-    const entries = await this.list();
-    this.cache = entries.filter((entry) => entry.key !== key);
-    await this.area.set(STORAGE_KEYS.history, this.cache);
-    return entries.length - this.cache.length;
+    return this.serialise(async () => {
+      const key = historyKey(serverId, postId);
+      const entries = await this.list();
+      this.cache = entries.filter((entry) => entry.key !== key);
+      await this.area.set(STORAGE_KEYS.history, this.cache);
+      return entries.length - this.cache.length;
+    });
   }
 
   /** "Reset history" in the panel: everything is listed again afterwards. */
   async clear(): Promise<number> {
-    const entries = await this.list();
-    this.cache = [];
-    await this.area.set(STORAGE_KEYS.history, this.cache);
-    return entries.length;
+    return this.serialise(async () => {
+      const entries = await this.list();
+      this.cache = [];
+      await this.area.set(STORAGE_KEYS.history, this.cache);
+      return entries.length;
+    });
   }
 
   /** Another context wrote the history (options page / worker). */

@@ -73,7 +73,7 @@ function credentialsFor(ctx: AdapterContext): { login: string; passwordHash: str
 function classifyFailure(snapshot: HttpResponseSnapshot, displayName: string): AdapterFailure | null {
   const generic = classifyStatus(snapshot, displayName);
   if (generic) return generic;
-  const words = detectAuthWordsInBody(snapshot.bodyText);
+  const words = detectAuthWordsInBody(snapshot.bodyText, snapshot.status);
   if (words) return words;
   // Moebooru answers `{"success":false,"reason":"..."}` with HTTP 200/403 in some cases.
   const trimmed = snapshot.bodyText.trim();

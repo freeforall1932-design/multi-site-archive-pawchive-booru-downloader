@@ -58,7 +58,7 @@ function resolvedTags(ctx: AdapterContext, spec: SearchSpec, extra: string[]): s
 }
 
 function classifyFailure(snapshot: HttpResponseSnapshot): AdapterFailure | null {
-  return classifyStatus(snapshot, 'Danbooru') ?? detectAuthWordsInBody(snapshot.bodyText);
+  return classifyStatus(snapshot, 'Danbooru') ?? detectAuthWordsInBody(snapshot.bodyText, snapshot.status);
 }
 
 function normalizeRating(raw: unknown): Rating {

@@ -270,6 +270,9 @@ export const hydrusAdapter: BooruAdapter = {
 
   normalizeBaseUrl(raw: string): string {
     const trimmed = raw.trim().replace(/\/+$/, '');
+    // A bare scheme (`https://`) must stay invalid - prefixing it with `http://`
+    // produced the nonsense host `http://https`.
+    if (!trimmed || !/[^:/]/.test(trimmed.replace(/^https?:/i, ''))) return raw.trim();
     const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
     return withScheme.replace(/\/(api_version|get_files.*|verify_access_key)$/i, '');
   },

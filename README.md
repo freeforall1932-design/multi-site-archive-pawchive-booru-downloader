@@ -133,7 +133,7 @@ extension asks for host access to it once.
 
 | `siteType` | Site | Auth style | Rating filter | API notes |
 | --- | --- | --- | --- | --- |
-| `e621` | e621.net, e926.net | HTTP Basic (`username:api_key`) or `login`/`api_key` query params | `-rating:s/q/e` | Descriptive User-Agent required by policy; `_client` query fallback for extensions; 320 posts/request; hard 2 req/s |
+| `e621` | e621.net, e926.net | HTTP Basic (`username:api_key`) or `login`/`api_key` query params | `-rating:s/q/e` | Descriptive User-Agent required by policy; `_client` query fallback for extensions; 320 posts/request; hard 2 req/s. Reads both the 2026 post format (`files`/`stats`, flat tags, `mode=extended` for categories) and the legacy one (`?v1=true`, retired around May 2027) |
 | `danbooru` | danbooru.donmai.us, `*.donmai.us` | HTTP Basic or `login`/`api_key` query params | `-rating:general/sensitive/questionable/explicit` | `/profile.json` returns the account; prefer `id:` batching; 200 posts/request; 10 req/s global |
 | `gelbooru` | gelbooru.com, `www.gelbooru.com`, `*.gelbooru.com` | `api_key` + `user_id` query params | `rating:`/`-rating:` tokens | DAPI (`page=dapi&s=post&q=index&json=1`); `{"@attributes":…,"post":[…]}` envelope; 100 posts/request |
 
@@ -183,7 +183,7 @@ rating filter is spelled `-explicit` etc.
 | --- | --- | --- | --- |
 | `kemono` | kemono.cr (kemono.su / .party) | none | Type `service/creatorId` or paste a creator URL to list a creator, `tag:name` for a tag, anything else is a title search. Every attachment becomes one row (`service/creator/post/index`). No ratings. |
 | `coomer` | coomer.st (coomer.su / .party) | none | Same API |
-| `pawchive` | pawchive.pw (formerly pawchive.st) — the community's Kemono successor | none | Same API; files served from `n<node>.pawchive.pw`, thumbnails from `img.pawchive.pw`. Some files are preview-only or need a website login. |
+| `pawchive` | pawchive.pw (formerly pawchive.st) — the community's Kemono successor | none | Same API; each file names its own host (`server`, older posts only carry a numeric `node`), thumbnails come from `img.pawchive.pw`. Preview-only files download through the API's time-limited URL. |
 
 Creator archives are the one family whose *real* downloads are usually not on the
 site at all: a post body says "the pack is on Mega" and links there. Every
@@ -204,6 +204,7 @@ are required.
 
 ```bash
 node --version          # requires Node 20+ (built with Node 22)
+npm ci                  # install the exact dependency tree from package-lock.json
 npm run build           # type-checks, compiles src/ → dist/, generates icons
 ```
 
@@ -252,7 +253,7 @@ diagnostics — see [docs/SECURITY.md](docs/SECURITY.md).
 
 | Surface | Route / entry | Purpose |
 | --- | --- | --- |
-| **Side panel** | toolbar icon (or options → *Open side panel*) | Browse · Queue · Servers · Settings — the primary surface, with a fixed download dock |
+| **Side panel** | toolbar icon (or options → *Open side panel*) | Browse · Queue · Links · Servers · Settings — the primary surface, with a fixed download dock |
 | Server list | `options.html#servers` | Add/edit/duplicate/delete, set default, validate, clear credentials, export/import |
 | Server editor | `options.html#editor` | One form for every site type; fields come from the adapter's `credentialFields()` |
 | Browse | `options.html#browse` | Tag search, rating-filter toggle, post grid, single or bulk download |
@@ -293,8 +294,8 @@ uses `-explicit`; Hydrus and Kemono have no ratings and report the filter as uns
 | --- | --- |
 | `npm run build` | Removes `dist/`, compiles `src/` with `tsc`, copies HTML/CSS/manifest, renders the 4 PNG icons, writes `dist/build-info.json` |
 | `npm run typecheck` | Strict type check of `src/` and of `src/` + `tests/` |
-| `npm test` | Vitest suite (270 tests) |
-| `npm run smoke` | Drives the **built** `dist/` bundle end-to-end against the mock booru (86 checks: manifest, service worker wiring, side-panel page, masking, validation kinds, browse, download naming, queue draining, history notebooks, selective runs, settings, diagnostics) and then boots the built **panel bundle** and the **options bundle** on a DOM mock, drives a real query and a real mirror-link collection through the panel, and walks all five panel tabs |
+| `npm test` | Vitest suite (533 tests across 25 files) |
+| `npm run smoke` | Drives the **built** `dist/` bundle end-to-end against the mock booru (92 checks: manifest, service worker wiring, side-panel page, masking, validation kinds, browse, download naming, queue draining, history notebooks, selective runs, settings, diagnostics) and then boots the built **panel bundle** and the **options bundle** on a DOM mock, drives a real query and a real mirror-link collection through the panel, and walks all five panel tabs |
 | `npm run test:watch` | Vitest in watch mode |
 | `npm run verify` | `typecheck` → `build` → `test` |
 | `npm run preview` | Builds, then serves the **offline preview harness** on <http://localhost:4173> |

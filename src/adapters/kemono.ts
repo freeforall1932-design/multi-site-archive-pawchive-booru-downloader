@@ -23,9 +23,10 @@ export interface KemonoOptions {
   /**
    * Where `/data/<path>` files are served. Kemono serves them from the site
    * host (which redirects to a CDN node); Pawchive names the node per file
-   * (`node: 2` → `https://n2.pawchive.pw`). Receives the file's node, if any.
+   * (`node: 2` → `https://n2.pawchive.pw`). Receives the file's own `server`
+   * URL when the API names one, and its numeric node otherwise.
    */
-  fileHost?: (baseUrl: string, node: number | null) => string;
+  fileHost?: (baseUrl: string, node: number | null, serverUrl: string | null) => string;
   /** Where `/thumbnail/data/<path>` previews are served (defaults to the site host). */
   thumbnailHost?: (baseUrl: string) => string;
 }
@@ -88,44 +89,70 @@ function thumbnailFor(host: string, path: string, ext: string | null): string | 
   return `${host.replace(/\/+$/, '')}/thumbnail/data${path.startsWith('/') ? path : `/${path}`}`;
 }
 
-function extOf(name: string | null, path: string): string | null {
-  const source = name && /\.[a-z0-9]{1,5}$/i.test(name) ? name : path;
-  const match = /\.([a-z0-9]{1,5})$/i.exec(source);
-  return match?.[1]?.toLowerCase() ?? null;
+function extOf(name: string | null, ...sources: Array<string | null>): string | null {
+  if (name && /\.[a-z0-9]{1,5}$/i.test(name)) {
+    const fromName = /\.([a-z0-9]{1,5})$/i.exec(name)?.[1]?.toLowerCase() ?? null;
+    if (fromName) return fromName;
+  }
+  for (const source of sources) {
+    if (!source) continue;
+    const match = /\.([a-z0-9]{1,5})$/i.exec(source.split('?')[0] ?? source);
+    if (match?.[1]) return match[1].toLowerCase();
+  }
+  return null;
 }
 
 interface KemonoFile {
   name: string | null;
-  path: string;
-  /** Storage node hint (Pawchive); null when the site does not expose one. */
+  /** Storage path (`/ab/cd/<hash>.<ext>`); null for deferred files. */
+  path: string | null;
+  /** Storage node hint; null when the site does not expose one. */
   node: number | null;
+  /** The file's own absolute host, as Pawchive's `server` field reports it. */
+  server: string | null;
+  /** Time-limited URL the API hands out instead of a permanent one. */
+  tempUrl: string | null;
   /** The site only holds a preview rendition of this file (Pawchive `preview_only`). */
   previewOnly: boolean;
 }
 
 /** Per-site URL resolution shared by listing and single-post parsing. */
 interface KemonoHosts {
-  fileHost: (baseUrl: string, node: number | null) => string;
+  fileHost: (baseUrl: string, node: number | null, serverUrl: string | null) => string;
   thumbnailHost: (baseUrl: string) => string;
 }
 
 const DEFAULT_HOSTS: KemonoHosts = { fileHost: (baseUrl) => baseUrl, thumbnailHost: (baseUrl) => baseUrl };
 
-/** Primary file first, then attachments, de-duplicated by storage path. */
+/**
+ * Primary file first, then attachments.
+ *
+ * Dedupe by storage path, falling back to `server|name` because a deferred file
+ * carries no path at all. A file object with neither a path nor a temporary URL
+ * (`file: {}` is common on Pawchive) is not a file and is skipped.
+ */
 function collectFiles(post: Record<string, unknown>, extraAttachments: unknown[] = []): KemonoFile[] {
   const seen = new Set<string>();
   const out: KemonoFile[] = [];
   const push = (raw: unknown) => {
     const record = asRecord(raw);
-    const path = record ? pickString(record, 'path') : null;
-    if (!path || seen.has(path)) return;
-    seen.add(path);
-    const nodeRaw = record?.node;
+    if (!record) return;
+    const path = pickString(record, 'path');
+    const name = pickString(record, 'name');
+    const server = pickString(record, 'server');
+    const tempUrl = pickString(record, 'temp_url');
+    if (!path && !tempUrl) return;
+    const key = path ?? `${server ?? ''}|${name ?? ''}|${tempUrl ?? ''}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const nodeRaw = record.node;
     out.push({
-      name: record ? pickString(record, 'name') : null,
+      name,
       path,
       node: typeof nodeRaw === 'number' && Number.isFinite(nodeRaw) ? nodeRaw : null,
-      previewOnly: record?.preview_only === true,
+      server,
+      tempUrl,
+      previewOnly: record.preview_only === true,
     });
   };
   push(post.file);
@@ -138,23 +165,33 @@ function buildPost(post: Record<string, unknown>, file: KemonoFile, index: numbe
   const service = pickString(post, 'service') ?? 'unknown';
   const user = pickString(post, 'user') ?? '';
   const postId = pickString(post, 'id') ?? '';
-  const ext = extOf(file.name, file.path);
+  const ext = extOf(file.name, file.path, file.tempUrl);
   const tagsRaw = post.tags;
   const tags = Array.isArray(tagsRaw)
     ? unique(tagsRaw.filter((tag): tag is string => typeof tag === 'string' && !!tag.trim()))
     : typeof tagsRaw === 'string'
       ? unique(tagsRaw.replace(/^\{|\}$/g, '').split(',').map((tag) => tag.trim()).filter(Boolean))
       : [];
-  const fileUrl = fileUrlFor(hosts.fileHost(ctx.baseUrl, file.node), file.path, file.name);
+  // Pawchive names the storage node per file (`server: "https://n2.pawchive.pw"`).
+  // Asking the wrong node is refused, so use the file's own host whenever the API
+  // provides one, then the numeric node, then the shared fallback.
+  const fileHost = hosts.fileHost(ctx.baseUrl, file.node, file.server);
+  // A preview-only file has no downloadable original: the API hands out a
+  // time-limited `temp_url` that is the only copy the site will serve.
+  const fileUrl = file.previewOnly && file.tempUrl
+    ? file.tempUrl
+    : file.path
+      ? fileUrlFor(fileHost, file.path, file.name)
+      : (file.tempUrl ?? '');
   // Storage paths are `/ab/cd/<sha256>.<ext>`; keep the hash where the UI shows md5 (labelled as such in notes).
-  const hash = /\/([a-f0-9]{64})\.[a-z0-9]+$/i.exec(file.path)?.[1] ?? null;
+  const hash = file.path ? (/\/([a-f0-9]{64})\.[a-z0-9]+$/i.exec(file.path)?.[1] ?? null) : null;
   return {
     serverId: ctx.server.id,
     siteType: ctx.server.siteType,
     id: formatKemonoPostId({ service, user, post: postId, index }),
     postUrl: `${ctx.baseUrl}/${service}/user/${user}/post/${postId}`,
     fileUrl,
-    previewUrl: thumbnailFor(hosts.thumbnailHost(ctx.baseUrl), file.path, ext) ?? fileUrl,
+    previewUrl: (file.path ? thumbnailFor(hosts.thumbnailHost(ctx.baseUrl), file.path, ext) : null) ?? fileUrl,
     sampleUrl: null,
     width: null,
     height: null,
@@ -476,7 +513,11 @@ export const pawchiveAdapter: BooruAdapter = createKemonoAdapter({
   baseUrl: 'https://pawchive.pw',
   label: 'Pawchive',
   hostPatterns: ['pawchive.pw', 'www.pawchive.pw', 'pawchive.st', 'www.pawchive.st'],
-  fileHost: (baseUrl, node) => {
+  fileHost: (baseUrl, node, serverUrl) => {
+    // The API's own `server` field is authoritative (files are refused by any
+    // other node); the numeric node is the older shape, and posts without either
+    // keep the historical node-1 fallback.
+    if (serverUrl) return serverUrl.replace(/\/+$/, '');
     const host = new URL(baseUrl).host.replace(/^www\./, '');
     return `https://n${node ?? 1}.${host}`;
   },

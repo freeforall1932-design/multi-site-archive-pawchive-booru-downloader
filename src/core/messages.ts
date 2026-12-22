@@ -191,3 +191,37 @@ export interface DiagnosticsInfo {
   }>;
   userAgentRules: { ok: boolean; applied: number; error?: string };
 }
+
+/**
+ * Requests that must come from one of the extension's own pages.
+ *
+ * A content script runs next to untrusted page code, and Chrome's messaging
+ * guidance is to treat anything it sends as attacker-crafted. Exporting profiles
+ * with secrets (or importing them) is a privileged action, so those requests are
+ * refused unless the sender is an extension page.
+ */
+export function needsTrustedSender(request: UiRequest): boolean {
+  switch (request.type) {
+    case 'servers/export':
+      return request.payload?.includeSecrets === true;
+    case 'servers/import':
+      return request.payload?.includeSecrets === true;
+    case 'servers/clearCredentials':
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** True when the message came from an extension page, not from a content script. */
+export function isTrustedSender(
+  sender: { url?: string; id?: string } | null | undefined,
+  extensionOrigin: string,
+  extensionId?: string,
+): boolean {
+  // No sender at all means an in-process call (the router used directly).
+  if (!sender) return true;
+  if (extensionId && sender.id && sender.id !== extensionId) return false;
+  if (!sender.url) return false;
+  return sender.url.startsWith(extensionOrigin);
+}

@@ -48,11 +48,15 @@ export function joinTags(tags: string[]): string {
 
 /** Ensure a base URL is a clean absolute origin(+path) with no trailing slash. */
 export function normalizeBaseUrl(raw: string): string {
-  const trimmed = (raw ?? '').trim();
+  let trimmed = (raw ?? '').trim();
   if (!trimmed) return '';
+  // `https:/e621.net` and `https:///e621.net` are typos people make when pasting
+  // from a browser bar; repairing them here keeps the stored URL usable.
+  trimmed = trimmed.replace(/^([a-z][a-z0-9+.-]*):\/+([^/])/i, '$1://$2');
   const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
   try {
     const url = new URL(withScheme);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return trimmed;
     url.hash = '';
     url.search = '';
     let pathname = url.pathname.replace(/\/+$/, '');

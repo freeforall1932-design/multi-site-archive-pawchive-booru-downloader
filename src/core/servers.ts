@@ -103,6 +103,7 @@ export class ServerStore {
       throw new BooruError('A base URL is required to save a server', { kind: 'incomplete-config' });
     }
     const baseUrl = normalizeBaseUrl(adapter.normalizeBaseUrl ? adapter.normalizeBaseUrl(rawBaseUrl) : rawBaseUrl) || rawBaseUrl;
+    assertUsableBaseUrl(baseUrl);
 
     const incomingApiKey = typeof input.apiKey === 'string' ? input.apiKey.trim() : undefined;
     const apiKey = incomingApiKey === undefined || (keepSecrets && incomingApiKey === '')
@@ -407,4 +408,27 @@ export function createServerConfig(partial: Partial<ServerConfig> & { siteType: 
     updatedAt: partial.updatedAt ?? new Date().toISOString(),
     notes: partial.notes,
   };
+}
+
+/**
+ * A profile's base URL is used with `new URL()` all over the app (host
+ * permissions, thumbnails, adapter hosts). A value that parses when it was typed
+ * but not later - `https:/e621.net`, `http://my nas:45869`, a bogus port - used to
+ * be saved silently and then broke the panel on the next start, so it is rejected
+ * at save time with an explanation instead.
+ */
+export function assertUsableBaseUrl(baseUrl: string): void {
+  let parsed: URL | null = null;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    parsed = null;
+  }
+  const usable = !!parsed && (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !!parsed.hostname && !/\s/.test(baseUrl);
+  if (!usable) {
+    throw new BooruError(`"${baseUrl}" is not a usable base URL`, {
+      kind: 'incomplete-config',
+      hint: 'Use the site root with a scheme and a host, for example https://e621.net or http://127.0.0.1:45869 - no spaces and no path.',
+    });
+  }
 }

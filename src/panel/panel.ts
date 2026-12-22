@@ -18,6 +18,8 @@
 import type { AdapterCatalogEntry, DiagnosticsInfo, UiRequest } from '../core/messages.js';
 import { fromToRange, parsePageRange } from '../core/pages.js';
 import { composeSearchTags } from '../core/search.js';
+import { originOf } from '../shared/util.js';
+import { withFocus } from '../ui/focus.js';
 import { getAdapter } from '../core/registry.js';
 import { getPlatform, isExtensionEnvironment } from '../platform/index.js';
 import type {
@@ -279,8 +281,9 @@ async function refreshServers(): Promise<void> {
   if (!state.listing.serverId || !servers.some((entry) => entry.id === state.listing.serverId)) {
     state.listing.serverId = servers.find((entry) => entry.isDefault)?.id ?? servers[0]?.id ?? null;
   }
-  state.hostAccess = servers.length
-    ? { origin: new URL(servers[0]!.baseUrl).origin, granted: await platform.permissions.contains(new URL(servers[0]!.baseUrl).origin) }
+  const primaryOrigin = servers[0] ? originOf(servers[0].baseUrl) : '';
+  state.hostAccess = primaryOrigin
+    ? { origin: primaryOrigin, granted: await platform.permissions.contains(primaryOrigin) }
     : null;
   await refreshSuggestions();
 }
@@ -434,7 +437,36 @@ function ratingAllowed(server: ServerConfigView, rating: string): boolean {
 
 // -------------------------------------------------------------------- render
 
+/**
+ * Every entry point below swaps DOM subtrees, which detaches the focused input;
+ * these thin wrappers put focus and the caret back afterwards (see ui/focus.ts).
+ * Handlers call them directly, and the 1.2 s poll calls `render()`.
+ */
 function render(): void {
+  withFocus(document.body, renderNow);
+}
+
+function renderBrowse(): void {
+  withFocus(document.body, renderBrowseNow);
+}
+
+function renderQueueTab(): void {
+  withFocus(document.body, renderQueueTabNow);
+}
+
+function renderLinksTab(): void {
+  withFocus(document.body, renderLinksTabNow);
+}
+
+function renderServersTab(): void {
+  withFocus(document.body, renderServersTabNow);
+}
+
+function renderSettingsTab(): void {
+  withFocus(document.body, renderSettingsTabNow);
+}
+
+function renderNow(): void {
   renderShell();
   els.browsePane.hidden = state.tab !== 'browse';
   els.queuePane.hidden = state.tab !== 'queue';
@@ -542,7 +574,7 @@ function renderContext(): void {
 
 // --------------------------------------------------------------------- browse
 
-function renderBrowse(): void {
+function renderBrowseNow(): void {
   const host = h('div');
   renderListingCard(host, buildListingState(), {
     onServerChange: (serverId) => {
@@ -621,7 +653,7 @@ function renderBrowse(): void {
   els.browseListHost.replaceChildren(...(Array.from(listHost.children) as HTMLElement[]));
 }
 
-function renderQueueTab(): void {
+function renderQueueTabNow(): void {
   const host = h('div');
   renderQueueList(host, buildQueueListState(), listCallbacks());
   els.queueHost.replaceChildren(...(Array.from(host.children) as HTMLElement[]));
@@ -703,7 +735,7 @@ function buildLinksState(): LinksState {
   };
 }
 
-function renderLinksTab(): void {
+function renderLinksTabNow(): void {
   const host = h('div');
   renderLinksCard(host, buildLinksState(), {
     onServerChange: (serverId) => {
@@ -1765,7 +1797,7 @@ async function clearAllCredentials(): Promise<void> {
 
 // ------------------------------------------------------------------ servers tab
 
-function renderServersTab(): void {
+function renderServersTabNow(): void {
   if (state.editor) {
     const editor = state.editor;
     const adapter = getAdapter(editor.draft.siteType);
@@ -1868,7 +1900,7 @@ function renderServersTab(): void {
 
 // ------------------------------------------------------------------ settings tab
 
-function renderSettingsTab(): void {
+function renderSettingsTabNow(): void {
   if (!state.settings) {
     els.settingsHost.replaceChildren(h('p', { class: 'psMuted', text: 'Loading settings…' }));
     return;

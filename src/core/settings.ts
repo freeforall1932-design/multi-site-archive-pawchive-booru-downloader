@@ -15,7 +15,7 @@ export function normalizeSettings(raw: unknown): ExtensionSettings {
     filenameTemplate: sanitizeTemplate(input.filenameTemplate, DEFAULT_SETTINGS.filenameTemplate),
     maxConcurrency: clamp(toInt(input.maxConcurrency, DEFAULT_SETTINGS.maxConcurrency), 1, 8),
     minRequestIntervalMs: clamp(toInt(input.minRequestIntervalMs, DEFAULT_SETTINGS.minRequestIntervalMs), 0, 30_000),
-    globalTagSuffix: sanitizeTagList(input.globalTagSuffix, 300),
+    globalTagSuffix: sanitizeTagList(input.globalTagSuffix, 300, true),
     maxTagsInFilename: clamp(toInt(input.maxTagsInFilename, DEFAULT_SETTINGS.maxTagsInFilename), 1, 30),
     tagSeparator: typeof input.tagSeparator === 'string' ? input.tagSeparator.slice(0, 3) : DEFAULT_SETTINGS.tagSeparator,
     enableContentScriptButton: input.enableContentScriptButton ?? DEFAULT_SETTINGS.enableContentScriptButton,
@@ -35,7 +35,7 @@ export function normalizeSettings(raw: unknown): ExtensionSettings {
     autoStartQueue: input.autoStartQueue ?? DEFAULT_SETTINGS.autoStartQueue,
     duplicateBehaviour: input.duplicateBehaviour === 'overwrite' ? 'overwrite' : 'uniquify',
     filePreference: input.filePreference === 'sample' ? 'sample' : 'original',
-    tagBlacklist: sanitizeTagList(input.tagBlacklist, 500),
+    tagBlacklist: sanitizeTagList(input.tagBlacklist, 500, false),
     searchHistoryEnabled: input.searchHistoryEnabled ?? DEFAULT_SETTINGS.searchHistoryEnabled,
     searchHistoryLimit: clamp(toInt(input.searchHistoryLimit, DEFAULT_SETTINGS.searchHistoryLimit), 0, 50),
 
@@ -71,15 +71,20 @@ function sanitizeHostList(value: unknown): string {
 }
 
 /**
- * Tag-ish free text (blacklist, global suffix): collapse whitespace, drop the
- * minus sign the user may have typed (`-gore` and `gore` are the same rule) and
- * cap the length. Multi-line input is accepted for readability.
+ * Tag-ish free text (blacklist, global suffix): collapse whitespace and cap the
+ * length. Multi-line input is accepted for readability.
+ *
+ * `keepNegation` matters: the blacklist stores bare tokens (`-gore` and `gore`
+ * are the same rule), but in the *global suffix* a leading minus is a real
+ * exclusion the user typed. Stripping it there turned `-gore` into `gore` and
+ * quietly widened every search.
  */
-function sanitizeTagList(value: unknown, maxLength: number): string {
+function sanitizeTagList(value: unknown, maxLength: number, keepNegation: boolean): string {
   if (typeof value !== 'string') return '';
   return value
     .split(/[\s,]+/)
-    .map((token) => token.trim().replace(/^-+/, ''))
+    .map((token) => token.trim())
+    .map((token) => (keepNegation ? token : token.replace(/^-+/, '')))
     .filter(Boolean)
     .join(' ')
     .slice(0, maxLength);

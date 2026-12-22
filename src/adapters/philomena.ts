@@ -89,7 +89,7 @@ function filterIdFor(ctx: AdapterContext, options: PhilomenaOptions): string | n
 function classifyFailure(snapshot: HttpResponseSnapshot, displayName: string): AdapterFailure | null {
   const generic = classifyStatus(snapshot, displayName);
   if (generic) return generic;
-  return detectAuthWordsInBody(snapshot.bodyText);
+  return detectAuthWordsInBody(snapshot.bodyText, snapshot.status);
 }
 
 function normalizeRating(raw: unknown): Rating {

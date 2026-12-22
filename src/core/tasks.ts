@@ -482,7 +482,9 @@ export function mergeTask(existing: DownloadTask, incoming: DownloadTask): Downl
     lastScanAt: existing.lastScanAt ?? incoming.lastScanAt,
     memberIds: uniqueBy([...existing.memberIds, ...incoming.memberIds], (id) => id).slice(-MAX_TASK_MEMBERS),
     scannedPosts: uniqueBy([...existing.scannedPosts, ...incoming.scannedPosts], (id) => id).slice(-MAX_SCANNED_POSTS),
-    runs: trimRuns([...existing.runs, ...incoming.runs]),
+    // Callers hand in the same runs from both sides (a save built from the stored
+    // task), so the concatenation used to double the history on every collect.
+    runs: trimRuns(uniqueBy([...existing.runs, ...incoming.runs], (run) => run.id)),
     updatedAt: new Date().toISOString(),
   };
 }

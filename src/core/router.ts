@@ -155,6 +155,26 @@ export function createRouter(deps: RouterDeps): UiMessageHandler {
       filename: path.fullPath,
       conflictAction: settings.duplicateBehaviour === 'overwrite' ? 'overwrite' : 'uniquify',
     });
+    // Remember a one-off download the same way the queue does, so "skip
+    // downloaded" and the history counters stay honest for the panel's post card,
+    // the popup and the on-page button. A history failure never fails the save.
+    if (historyStore) {
+      try {
+        await historyStore.add({
+          key: `${server.id}:${post.id}`,
+          serverId: server.id,
+          siteType: server.siteType,
+          postId: post.id,
+          label: post.description?.trim() || `${server.siteType} #${post.id}`,
+          filename: path.fullPath,
+          postUrl: post.postUrl,
+          bytes: outcome.bytes ?? null,
+          at: new Date().toISOString(),
+        });
+      } catch {
+        /* non-fatal: the file is on disk either way */
+      }
+    }
     return { filename: path.fullPath, post, viaFallback: outcome.viaFallback, downloadId: outcome.downloadId };
   }
 
@@ -274,7 +294,9 @@ export function createRouter(deps: RouterDeps): UiMessageHandler {
       scannedPosts: input.scannedPosts ?? [],
       runs: input.runs ?? [],
     };
-    return taskStore.upsert(existing ? mergeTask(existing, fresh) : fresh);
+    // `TaskStore.upsert` already merges with the stored task; merging here too
+    // applied the existing runs twice on every save.
+    return taskStore.upsert(existing ? { ...fresh, createdAt: existing.createdAt } : fresh);
   }
 
   /**
@@ -307,6 +329,7 @@ export function createRouter(deps: RouterDeps): UiMessageHandler {
     const pageSize = 50;
     const pageLimit = Math.max(1, Math.ceil(maxPosts / pageSize));
     let scanned = 0;
+    let attempted = 0;
     let added = 0;
     let failed = 0;
     let hasMore = false;
@@ -319,11 +342,12 @@ export function createRouter(deps: RouterDeps): UiMessageHandler {
       );
       hasMore = result.hasMore;
       for (const post of posts) {
-        if (scanned >= maxPosts) {
+        if (attempted >= maxPosts) {
           hasMore = true;
           break;
         }
         if (seen.has(post.id)) continue;
+        attempted += 1;
         try {
           const payload = await deps.client.getPostPayload(server.id, post.id);
           const found = collectMirrorLinks(
@@ -341,13 +365,15 @@ export function createRouter(deps: RouterDeps): UiMessageHandler {
           const stored = await linkStore.add(found);
           added += stored.addedIds.length;
           await taskStore?.attachMembers(task.id, stored.addedIds, [post.id]);
+          // Only a post that was actually read counts as scanned. A failed read
+          // used to be remembered too, so those posts were never tried again.
+          scanned += 1;
+          seen.add(post.id);
         } catch {
           // One unreadable post must not end the rescan; it stays unscanned so the
           // next attempt picks it up again.
           failed += 1;
         }
-        scanned += 1;
-        seen.add(post.id);
       }
       if (!result.hasMore) break;
     }
@@ -921,6 +947,10 @@ export function createRouter(deps: RouterDeps): UiMessageHandler {
 
       // --------------------------------------------------------------- queue
       case 'queue/list': {
+        // The persisted rows are loaded lazily, so a freshly started worker must
+        // wait for them before answering - otherwise a restart looked like an
+        // empty queue even though storage still held the rows.
+        await deps.queue.ensureLoaded();
         const settings = await deps.settings.get();
         return { summary: deps.queue.summary(), items: deps.queue.list(), maxConcurrency: settings.maxConcurrency };
       }

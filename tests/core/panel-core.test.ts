@@ -281,7 +281,8 @@ describe('panel settings keys', () => {
   it('normalises the blacklist into plain tag tokens', () => {
     const settings = normalizeSettings({ tagBlacklist: '  -guro,\n  vore   scat ' });
     expect(settings.tagBlacklist).toBe('guro vore scat');
-    expect(normalizeSettings({ globalTagSuffix: '-scat  rating:safe' }).globalTagSuffix).toBe('scat rating:safe');
+    // The suffix keeps its minus: `-scat` is an exclusion the user typed.
+    expect(normalizeSettings({ globalTagSuffix: '-scat  rating:safe' }).globalTagSuffix).toBe('-scat rating:safe');
   });
 });
 
