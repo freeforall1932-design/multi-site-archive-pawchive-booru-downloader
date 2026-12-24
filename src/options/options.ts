@@ -759,6 +759,23 @@ function signature(draft: ServerFormDraft): string {
   });
 }
 
+/**
+ * Host permission for the profile the options page is pointed at.
+ *
+ * Asking for `servers[0]`'s origin while browsing another profile left the
+ * permission card describing (and requesting) the wrong site.
+ */
+async function hostAccessFor(
+  servers: readonly ServerConfigView[],
+  serverId: string | null,
+): Promise<{ origin: string; granted: boolean } | null> {
+  const selected = servers.find((entry) => entry.id === serverId) ?? servers.find((entry) => entry.isDefault) ?? servers[0];
+  if (!selected) return null;
+  const origin = originOf(selected.baseUrl);
+  if (!origin) return null;
+  return { origin, granted: await platform.permissions.contains(origin) };
+}
+
 async function refreshServers(): Promise<void> {
   const servers = await send<ServerConfigView[]>({ type: 'servers/list' });
   if (servers) {
@@ -766,8 +783,7 @@ async function refreshServers(): Promise<void> {
     if (!state.browse.serverId || !servers.some((entry) => entry.id === state.browse.serverId)) {
       state.browse.serverId = servers.find((entry) => entry.isDefault)?.id ?? servers[0]?.id ?? null;
     }
-    const primaryOrigin = servers[0] ? originOf(servers[0].baseUrl) : '';
-    state.hostAccess = primaryOrigin ? { origin: primaryOrigin, granted: await platform.permissions.contains(primaryOrigin) } : null;
+    state.hostAccess = await hostAccessFor(servers, state.browse.serverId);
   }
   renderNav();
   await render();
@@ -825,10 +841,7 @@ async function boot(): Promise<void> {
   state.settings = settings;
   state.browse.serverId = state.servers.find((entry) => entry.isDefault)?.id ?? state.servers[0]?.id ?? null;
   await refreshDiagnostics();
-  if (state.servers.length) {
-    const origin = new URL(state.servers[0]!.baseUrl).origin;
-    state.hostAccess = { origin, granted: await platform.permissions.contains(origin) };
-  }
+  state.hostAccess = await hostAccessFor(state.servers, state.browse.serverId);
   await refreshQueue();
 
   // Queue progress polling (cheap: one message per tick while work is pending).

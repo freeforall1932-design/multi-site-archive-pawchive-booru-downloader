@@ -48,7 +48,7 @@ import {
   taskNameFor,
   taskStatsFor,
 } from './tasks.js';
-import { composeSearchTags } from './search.js';
+import { composeSearchTags, querySeparatorFor } from './search.js';
 import type { SettingsStore } from './settings.js';
 import { STORAGE_KEYS, type StorageArea } from './storage.js';
 
@@ -305,10 +305,16 @@ export function createRouter(deps: RouterDeps): UiMessageHandler {
    *
    * This is what makes "run it again" meaningful months later - new posts appear,
    * old files fail; a run adds the new ones and retries the failures (the queue
-   * side of that is `planTaskRun`). It is bounded: a rescan reads at most
-   * `maxPosts` posts and reports whether the creator has more.
+   * side of that is `planTaskRun`). It is bounded twice over: by `maxPosts` and
+   * by a wall-clock budget, because a single message handler cannot outlive the
+   * service worker's ~5 minute limit. `hasMore` says whether the creator has
+   * posts this pass did not reach, so the panel can ask for the next slice.
    */
-  async function rescanTask(task: DownloadTask, maxPosts: number): Promise<{ scannedPosts: number; added: number; failed: number; hasMore: boolean }> {
+  async function rescanTask(
+    task: DownloadTask,
+    maxPosts: number,
+    timeBudgetMs = 20_000,
+  ): Promise<{ scannedPosts: number; added: number; failed: number; hasMore: boolean }> {
     if (!linkStore) return { scannedPosts: 0, added: 0, failed: 0, hasMore: false };
     const server = await serverForTask(task);
     if (!server) {
@@ -333,8 +339,14 @@ export function createRouter(deps: RouterDeps): UiMessageHandler {
     let added = 0;
     let failed = 0;
     let hasMore = false;
+    let outOfTime = false;
+    const deadline = Date.now() + Math.max(1_000, timeBudgetMs);
 
     for (let page = 1; page <= pageLimit; page += 1) {
+      if (Date.now() >= deadline) {
+        outOfTime = true;
+        break;
+      }
       const result = await deps.client.search(server.id, { tags: query, page, limit: pageSize });
       const posts = uniqueBy(
         result.posts.map((post) => ({ id: post.id, postUrl: post.postUrl, label: post.description?.trim() || `#${post.id}` })),
@@ -347,6 +359,10 @@ export function createRouter(deps: RouterDeps): UiMessageHandler {
           break;
         }
         if (seen.has(post.id)) continue;
+        if (Date.now() >= deadline) {
+          outOfTime = true;
+          break;
+        }
         attempted += 1;
         try {
           const payload = await deps.client.getPostPayload(server.id, post.id);
@@ -379,7 +395,30 @@ export function createRouter(deps: RouterDeps): UiMessageHandler {
     }
 
     await taskStore?.attachMembers(task.id, [], [...seen]);
+    // Stopping for the clock is not the end of the creator: say so, or the panel
+    // would print "no new posts" for a pass that only read the first page.
+    if (outOfTime) hasMore = true;
     return { scannedPosts: scanned, added, failed, hasMore };
+  }
+
+  /** Read one post's payload and pull its off-site links out. */
+  async function harvestPost(
+    server: ServerConfig,
+    entry: { postId: string; postTitle: string | null; postUrl: string | null; creator: string | null },
+  ): Promise<MirrorLink[]> {
+    const payload = await deps.client.getPostPayload(server.id, entry.postId);
+    return collectMirrorLinks(
+      payload,
+      {
+        serverId: server.id,
+        siteType: server.siteType,
+        postId: entry.postId,
+        postTitle: entry.postTitle,
+        postUrl: entry.postUrl,
+        creator: entry.creator,
+      },
+      await linkRulesFor(server),
+    );
   }
 
   /**
@@ -448,8 +487,15 @@ export function createRouter(deps: RouterDeps): UiMessageHandler {
         // The shared layer adds the tag blacklist (adapters do not know about it);
         // the *global suffix* is appended by the adapters themselves, so it must
         // not be added here as well.
-        const settings = await deps.settings.get();
-        const composed = composeSearchTags({ tags: request.payload.spec.tags ?? '', blacklist: settings.tagBlacklist });
+        const [settings, server] = await Promise.all([
+          deps.settings.get(),
+          request.payload.serverId ? deps.servers.get(request.payload.serverId) : Promise.resolve(null),
+        ]);
+        const composed = composeSearchTags({
+          tags: request.payload.spec.tags ?? '',
+          blacklist: settings.tagBlacklist,
+          separator: querySeparatorFor(server?.siteType),
+        });
         return deps.client.search(request.payload.serverId, { ...request.payload.spec, tags: composed.tags });
       }
 
@@ -486,8 +532,15 @@ export function createRouter(deps: RouterDeps): UiMessageHandler {
        * visible and the request spacing honest.
        */
       case 'links/posts': {
-        const settings = await deps.settings.get();
-        const composed = composeSearchTags({ tags: request.payload.query, blacklist: settings.tagBlacklist });
+        const [settings, scanServer] = await Promise.all([
+          deps.settings.get(),
+          deps.servers.get(request.payload.serverId),
+        ]);
+        const composed = composeSearchTags({
+          tags: request.payload.query,
+          blacklist: settings.tagBlacklist,
+          separator: querySeparatorFor(scanServer?.siteType),
+        });
         const result = await deps.client.search(request.payload.serverId, {
           tags: composed.tags,
           page: request.payload.page,
@@ -522,19 +575,12 @@ export function createRouter(deps: RouterDeps): UiMessageHandler {
             hint: 'Pick the profile the links should be collected with, then try again.',
           });
         }
-        const payload = await deps.client.getPostPayload(server.id, postId);
-        const found = collectMirrorLinks(
-          payload,
-          {
-            serverId: server.id,
-            siteType: server.siteType,
-            postId,
-            postTitle: request.payload.postTitle ?? null,
-            postUrl: request.payload.postUrl ?? null,
-            creator: request.payload.creator ?? null,
-          },
-          await linkRulesFor(server),
-        );
+        const found = await harvestPost(server, {
+          postId,
+          postTitle: request.payload.postTitle ?? null,
+          postUrl: request.payload.postUrl ?? null,
+          creator: request.payload.creator ?? null,
+        });
         const result = await linkStore.add(found);
         // A scan that belongs to a task joins its member list, which is what makes
         // "download everything again" and "what is new?" answerable later.
@@ -546,6 +592,54 @@ export function createRouter(deps: RouterDeps): UiMessageHandler {
           added: found.filter((link) => result.addedIds.includes(link.id)),
           duplicates: result.updated,
           total: result.total,
+        };
+      }
+
+      /**
+       * Harvest several posts with one storage write.
+       *
+       * Reading a 2,000-post creator through `links/scanPost` rewrote the whole
+       * link list 2,000 times (plus a task save per post), which is what made long
+       * collections crawl. This walks the same posts - sequentially, so the
+       * per-server request spacing still holds - and commits once at the end.
+       */
+      case 'links/scanPosts': {
+        if (!linkStore) return { added: [] as MirrorLink[], duplicates: 0, total: 0, failed: 0 };
+        const server = await deps.servers.get(request.payload.serverId);
+        if (!server) {
+          throw new BooruError(`Unknown server "${request.payload.serverId}"`, {
+            kind: 'incomplete-config',
+            hint: 'Pick the profile the links should be collected with, then try again.',
+          });
+        }
+        const harvested: MirrorLink[] = [];
+        const scannedIds: string[] = [];
+        let failed = 0;
+        for (const post of request.payload.posts) {
+          try {
+            const found = await harvestPost(server, {
+              postId: post.id,
+              postTitle: post.label ?? null,
+              postUrl: post.postUrl ?? null,
+              creator: request.payload.creator ?? null,
+            });
+            harvested.push(...found);
+            scannedIds.push(post.id);
+          } catch {
+            // One unreadable post must not throw away the batch: it stays unscanned.
+            failed += 1;
+          }
+        }
+        const result = await linkStore.add(harvested);
+        if (request.payload.taskId && taskStore) {
+          const task = await taskStore.get(request.payload.taskId);
+          if (task) await taskStore.attachMembers(task.id, harvested.map((link) => link.id), scannedIds);
+        }
+        return {
+          added: harvested.filter((link) => result.addedIds.includes(link.id)),
+          duplicates: result.updated,
+          total: result.total,
+          failed,
         };
       }
 
@@ -907,7 +1001,8 @@ export function createRouter(deps: RouterDeps): UiMessageHandler {
           throw new BooruError(`Unknown task "${request.payload.taskId}"`, { kind: 'unknown' });
         }
         const maxPosts = Math.min(Math.max(1, request.payload.maxPosts ?? 200), 1000);
-        const outcome = await rescanTask(task, maxPosts);
+        const budget = Math.min(Math.max(1_000, request.payload.timeBudgetMs ?? 20_000), 60_000);
+        const outcome = await rescanTask(task, maxPosts, budget);
         const fresh = (await taskStore.get(task.id)) ?? task;
         const run = startRun({
           scannedPosts: outcome.scannedPosts,

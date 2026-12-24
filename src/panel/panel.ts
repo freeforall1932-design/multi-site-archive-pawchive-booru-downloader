@@ -17,7 +17,8 @@
  */
 import type { AdapterCatalogEntry, DiagnosticsInfo, UiRequest } from '../core/messages.js';
 import { fromToRange, parsePageRange } from '../core/pages.js';
-import { composeSearchTags } from '../core/search.js';
+import { composeSearchTags, querySeparatorFor } from '../core/search.js';
+import { mediaMatches, reconcileTickMarks, selectionForPosts, selectableIds } from '../core/selection.js';
 import { originOf } from '../shared/util.js';
 import { withFocus } from '../ui/focus.js';
 import { getAdapter } from '../core/registry.js';
@@ -274,6 +275,25 @@ async function refreshSettings(): Promise<void> {
   if (settings) state.settings = settings;
 }
 
+/**
+ * Host permission for the server the panel is actually going to talk to.
+ *
+ * The grant card used to describe `servers[0]`, so a user with three profiles
+ * could grant access to the wrong site and still see "access needed" (or, worse,
+ * believe they were covered). The selected listing server wins; the default and
+ * then the first profile are the fallbacks.
+ */
+async function hostAccessFor(
+  servers: readonly ServerConfigView[],
+  serverId: string | null,
+): Promise<{ origin: string; granted: boolean } | null> {
+  const selected = servers.find((entry) => entry.id === serverId) ?? servers.find((entry) => entry.isDefault) ?? servers[0];
+  if (!selected) return null;
+  const origin = originOf(selected.baseUrl);
+  if (!origin) return null;
+  return { origin, granted: await platform.permissions.contains(origin) };
+}
+
 async function refreshServers(): Promise<void> {
   const servers = await send<ServerConfigView[]>({ type: 'servers/list' });
   if (!servers) return;
@@ -281,10 +301,7 @@ async function refreshServers(): Promise<void> {
   if (!state.listing.serverId || !servers.some((entry) => entry.id === state.listing.serverId)) {
     state.listing.serverId = servers.find((entry) => entry.isDefault)?.id ?? servers[0]?.id ?? null;
   }
-  const primaryOrigin = servers[0] ? originOf(servers[0].baseUrl) : '';
-  state.hostAccess = primaryOrigin
-    ? { origin: primaryOrigin, granted: await platform.permissions.contains(primaryOrigin) }
-    : null;
+  state.hostAccess = await hostAccessFor(servers, state.listing.serverId);
   await refreshSuggestions();
 }
 
@@ -581,6 +598,11 @@ function renderBrowseNow(): void {
       state.listing.serverId = serverId;
       state.listing.ratingOverride = null;
       state.listing.error = null;
+      // The grant card describes one origin; keep it pointed at this profile.
+      void hostAccessFor(state.servers, serverId).then((access) => {
+        state.hostAccess = access;
+        renderBrowse();
+      });
       void refreshSuggestions().then(() => renderBrowse());
     },
     onTagsChange: (tags) => {
@@ -804,6 +826,9 @@ function renderLinksTabNow(): void {
  * through the background worker's per-server rate limiter. Found links are
  * written to storage as they arrive, so closing the panel mid-scan loses nothing.
  */
+/** Posts per collection message: one storage write per batch instead of per post. */
+const SCAN_BATCH = 10;
+
 async function collectLinks(): Promise<void> {
   const server = currentLinksServer();
   const query = state.links.query.trim();
@@ -817,7 +842,9 @@ async function collectLinks(): Promise<void> {
 
   // Every collect run belongs to a task (one per creator), so its files stay
   // traceable: what was scanned, what came in, what still fails.
-  let taskId: string | null = state.links.activeTaskId;
+  // Never inherit the previous run's task: if `tasks/begin` fails, the files this
+  // scan finds must not be attributed to a task the user may have deleted.
+  let taskId: string | null = null;
   try {
     const begun = await send<{ task: TaskView; created: boolean }>({
       type: 'tasks/begin',
@@ -861,18 +888,27 @@ async function collectLinks(): Promise<void> {
       const posts = listing.posts.slice(0, postBudget);
       postBudget -= posts.length;
 
-      for (const post of posts) {
+      // Batches, not one message per post: the worker commits the link list once
+      // per batch (a per-post loop rewrote the whole list thousands of times).
+      for (let offset = 0; offset < posts.length; offset += SCAN_BATCH) {
         if (state.crawlAborted) break;
-        const result = await send<{ added: MirrorLink[]; duplicates: number; total: number }>({
-          type: 'links/scanPost',
-          payload: { serverId: server.id, postId: post.id, postUrl: post.postUrl, postTitle: post.label, creator: query, taskId },
+        const batch = posts.slice(offset, offset + SCAN_BATCH);
+        const result = await send<{ added: MirrorLink[]; duplicates: number; total: number; failed: number }>({
+          type: 'links/scanPosts',
+          payload: {
+            serverId: server.id,
+            posts: batch.map((post) => ({ id: post.id, postUrl: post.postUrl, label: post.label })),
+            creator: query,
+            taskId,
+          },
         });
-        scanned += 1;
+        scanned += batch.length;
         if (!result) {
-          failed += 1;
+          failed += batch.length;
         } else {
           found += result.added.length;
           duplicates += result.duplicates;
+          failed += result.failed;
         }
         state.links.progress = {
           done: scanned,
@@ -948,27 +984,6 @@ async function exportLinks(grouping: LinkExportGrouping): Promise<void> {
   renderLinksTab();
 }
 
-async function importLinks(text: string, filename: string): Promise<void> {
-  if (!text.trim()) {
-    toast(`“${filename}” was empty or could not be read.`, 'error');
-    return;
-  }
-  const result = await send<{ parsed: number; added: number; updated: number; invalid: number }>({
-    type: 'links/import',
-    payload: { text, serverId: state.links.serverId },
-  });
-  if (!result) return;
-  await refreshLinks();
-  state.dockNotice = {
-    text: `${result.added} link(s) imported from ${filename}${result.updated ? `, ${result.updated} already known` : ''}${
-      result.invalid ? `, ${result.invalid} unreadable line(s)` : ''
-    }. Tick the ones you want, then press Add to download queue.`,
-    tone: result.added ? 'ok' : 'plain',
-  };
-  toast(`${result.added} link(s) imported from ${filename}`, result.added ? 'success' : 'warning');
-  render();
-}
-
 async function removeLinks(ids: string[]): Promise<void> {
   if (!ids.length) return;
   const result = await send<{ removed: number }>({ type: 'links/remove', payload: { ids } });
@@ -1028,27 +1043,52 @@ async function pauseTask(taskId: string): Promise<void> {
   render();
 }
 
-/** Look for posts the task has never scanned (new uploads) and attach their files. */
+/**
+ * Look for posts the task has never scanned (new uploads) and attach their files.
+ *
+ * A large creator takes one HTTP request per post, and one service-worker message
+ * cannot run for five minutes. Each `tasks/rescan` is therefore a bounded slice
+ * (20 s / 200 posts) and the panel keeps asking while the worker says there is
+ * more - stopping on Stop, or when a slice makes no progress at all so a run of
+ * unreadable posts cannot spin forever.
+ */
 async function rescanTask(taskId: string): Promise<void> {
   state.links.busyTaskId = taskId;
+  state.crawlAborted = false;
   renderLinksTab();
-  const result = await send<{ scannedPosts: number; added: number; failed: number; hasMore: boolean }>({
-    type: 'tasks/rescan',
-    payload: { taskId, maxPosts: 200 },
-  });
-  state.links.busyTaskId = null;
-  if (!result) {
+  let scannedPosts = 0;
+  let added = 0;
+  let failed = 0;
+  let hasMore = false;
+  let stalled = 0;
+  for (let slice = 0; slice < 40 && !state.crawlAborted; slice += 1) {
+    const result = await send<{ scannedPosts: number; added: number; failed: number; hasMore: boolean }>({
+      type: 'tasks/rescan',
+      payload: { taskId, maxPosts: 200, timeBudgetMs: 20_000 },
+    });
+    if (!result) break;
+    scannedPosts += result.scannedPosts;
+    added += result.added;
+    failed += result.failed;
+    hasMore = result.hasMore;
+    state.dockNotice = {
+      text: `Rescanning… ${scannedPosts} new post(s) scanned · ${added} file(s) added`,
+      tone: 'plain',
+    };
     renderLinksTab();
-    return;
+    if (!hasMore) break;
+    stalled = result.scannedPosts === 0 && result.added === 0 ? stalled + 1 : 0;
+    if (stalled >= 2) break;
   }
+  state.links.busyTaskId = null;
   await refreshLinks();
   state.dockNotice = {
-    text: `${result.scannedPosts} new post(s) scanned · ${result.added} file(s) added${
-      result.failed ? ` · ${result.failed} post(s) unreadable` : ''
-    }${result.hasMore ? ' · more posts remain' : ''}. Press Download missing to fetch them.`,
-    tone: result.added ? 'ok' : 'plain',
+    text: `${scannedPosts} new post(s) scanned · ${added} file(s) added${
+      failed ? ` · ${failed} post(s) unreadable` : ''
+    }${hasMore && !state.crawlAborted ? ' · more posts remain, press Rescan again' : ''}. Press Download missing to fetch them.`,
+    tone: added ? 'ok' : 'plain',
   };
-  toast(result.added ? `${result.added} new file(s) found` : 'No new posts found', result.added ? 'success' : 'info');
+  toast(added ? `${added} new file(s) found` : 'No new posts found', added ? 'success' : 'info');
   render();
 }
 
@@ -1151,6 +1191,7 @@ function buildListingState(): ListingState {
     tags: state.listing.tags,
     blacklist: state.settings?.tagBlacklist ?? '',
     globalSuffix: state.settings?.globalTagSuffix ?? '',
+    separator: querySeparatorFor(server?.siteType),
   });
   return {
     servers: state.servers,
@@ -1187,11 +1228,7 @@ function isVideoItem(item: QueueItem): boolean {
 }
 
 function mediaMatchesItem(item: QueueItem): boolean {
-  // The media filter describes booru posts; a mirror link is neither picture nor
-  // video until it is fetched, so it is never filtered out.
-  if (item.kind === 'link') return true;
-  if (state.listing.media === 'all') return true;
-  return state.listing.media === 'video' ? isVideoItem(item) : !isVideoItem(item);
+  return mediaMatches(item, state.listing.media, isVideoItem);
 }
 
 function buildQueueListState(): QueueListState {
@@ -1255,7 +1292,8 @@ function listCallbacks() {
 }
 
 function selectableItems(): QueueItem[] {
-  return state.queue.items.filter((item) => item.status === 'pending' && mediaMatchesItem(item));
+  const ids = new Set(selectableIds(state.queue.items, state.listing.media, isVideoItem));
+  return state.queue.items.filter((item) => ids.has(item.id));
 }
 
 /**
@@ -1263,12 +1301,15 @@ function selectableItems(): QueueItem[] {
  * the same), and a row the user unticked stays unticked across refreshes.
  */
 function reconcileSelection(): void {
-  const pending = new Set(state.queue.items.filter((item) => item.status === 'pending').map((item) => item.id));
-  const next = new Set<string>();
-  for (const id of state.selection) if (pending.has(id)) next.add(id);
-  for (const id of pending) if (!state.pendingSnapshot.has(id)) next.add(id);
-  state.selection = next;
-  state.pendingSnapshot = pending;
+  const next = reconcileTickMarks({
+    selection: state.selection,
+    previousPending: state.pendingSnapshot,
+    items: state.queue.items,
+    media: state.listing.media,
+    isVideo: isVideoItem,
+  });
+  state.selection = next.selection;
+  state.pendingSnapshot = next.pendingSnapshot;
 }
 
 // ----------------------------------------------------------------------- dock
@@ -1322,6 +1363,9 @@ async function runFetch(options: { mode: 'page' | 'range'; download?: boolean })
   state.crawlAborted = false;
   state.listing.busy = options.mode === 'page' ? 'search' : 'crawl';
   state.listing.skippedDownloaded = 0;
+  // A new query has a new site-side total; keeping the old one reported
+  // "~120 match(es)" for a search that returned three.
+  state.listing.matched = null;
   const totalPages = range.selection.kind === 'list' ? Math.max(1, range.selection.pages.length) : Math.max(1, pageLimit());
   state.listing.progress =
     options.mode === 'page' ? null : { done: 0, total: totalPages, label: `Preparing ${range.label}…` };
@@ -1334,7 +1378,7 @@ async function runFetch(options: { mode: 'page' | 'range'; download?: boolean })
   const collected: BooruPost[] = [];
   let skippedDownloaded = 0;
   let done = 0;
-  let matched: number | null = state.listing.matched;
+  let matched: number | null = null;
 
   const takePage = async (page: number): Promise<boolean> => {
     // Raw user tags go to the router: it adds the tag blacklist, and the adapter
@@ -1392,7 +1436,17 @@ async function runFetch(options: { mode: 'page' | 'range'; download?: boolean })
       state.dockNotice = { text: 'Nothing new to list for that query and range.', tone: 'plain' };
     }
 
-    if (options.download) await downloadSelected();
+    if (options.download) {
+      // "Download page" means the rows this fetch just added, not every row that
+      // happens to still be ticked from an earlier listing.
+      state.selection = selectionForPosts(
+        state.queue.items,
+        new Set(collected.map((post) => post.id)),
+        state.listing.media,
+        isVideoItem,
+      );
+      await downloadSelected();
+    }
   } finally {
     state.listing.busy = 'idle';
     state.listing.progress = null;
@@ -1462,13 +1516,18 @@ async function downloadSelected(): Promise<void> {
     return;
   }
   state.queue.busy = true;
-  state.dockNotice = { text: `Starting ${ids.length} download(s) — the queue keeps running while you browse.`, tone: 'ok' };
+  // `autoStartQueue` is documented as "start downloading as rows are added". When
+  // it is off, ticked rows are only queued and the dock's Start button runs them.
+  const autoStart = state.settings?.autoStartQueue !== false;
+  state.dockNotice = autoStart
+    ? { text: `Starting ${ids.length} download(s) — the queue keeps running while you browse.`, tone: 'ok' }
+    : { text: `${ids.length} row(s) queued. Press Start when you want the download to run.`, tone: 'plain' };
   renderDockBar();
-  await send({ type: 'queue/run', payload: { itemIds: ids } });
+  if (autoStart) await send({ type: 'queue/run', payload: { itemIds: ids } });
   await refreshQueue();
   state.queue.busy = false;
   render();
-  void watchQueue();
+  if (autoStart) void watchQueue();
 }
 
 async function startQueue(): Promise<void> {

@@ -12,9 +12,34 @@
  * listing, popup quick search, options Browse) gets identical behaviour.
  */
 
+/** How a site wants search terms separated. */
+export type QuerySeparator = 'space' | 'comma';
+
+/**
+ * Sites whose search syntax separates terms with commas, so a tag may itself
+ * contain a space (`twilight sparkle`, `my little pony`).
+ *
+ * Splitting such a query on whitespace and re-joining it with spaces turned
+ * `safe, twilight sparkle` into four separate terms - which is why comma-syntax
+ * sites returned nothing for a perfectly good query.
+ */
+export const COMMA_QUERY_SITE_TYPES: ReadonlySet<string> = new Set([
+  'derpibooru',
+  'furbooru',
+  'ponybooru',
+  'philomena',
+  'hydrus',
+]);
+
+export function querySeparatorFor(siteType: string | null | undefined): QuerySeparator {
+  return siteType && COMMA_QUERY_SITE_TYPES.has(siteType) ? 'comma' : 'space';
+}
+
 export interface SearchTagInput {
   /** What the user typed, in the site's own tag syntax. */
   tags: string;
+  /** Term separator the target site uses. Defaults to spaces. */
+  separator?: QuerySeparator;
   /** Space/comma separated tags to exclude. */
   blacklist?: string;
   /** Space/comma separated tags to append. */
@@ -36,10 +61,11 @@ export interface ComposedSearch {
 const SPLIT = /[\s,]+/;
 const NEGATIVE = /^-/;
 
-function tokenize(value: string | undefined): string[] {
+function tokenize(value: string | undefined, separator: QuerySeparator = 'space'): string[] {
   if (!value) return [];
-  return value
-    .split(SPLIT)
+  // Comma-syntax sites keep the space *inside* a tag, so only commas split there.
+  const parts = separator === 'comma' ? value.split(',') : value.split(SPLIT);
+  return parts
     .map((token) => token.trim())
     .filter(Boolean);
 }
@@ -52,11 +78,14 @@ function tokenize(value: string | undefined): string[] {
  * user already negated are kept once.
  */
 export function composeSearchTags(input: SearchTagInput): ComposedSearch {
-  const requested = tokenize(input.tags);
+  const separator = input.separator ?? 'space';
+  const requested = tokenize(input.tags, separator);
   // A suffix the user typed as `-gore` is an exclusion; keeping it in the
   // positive list (or dropping it) silently widened the search.
   const suffix = tokenize(input.globalSuffix);
   const suffixNegatives = suffix.filter((token) => NEGATIVE.test(token));
+  // The blacklist is one tag (or `-tag`) per whitespace/comma-separated entry,
+  // whatever the target site's own syntax is.
   const blacklist = tokenize(input.blacklist).map((token) => token.replace(/^-+/, '')).filter(Boolean);
 
   const lowered = (value: string) => value.toLowerCase();
@@ -89,7 +118,7 @@ export function composeSearchTags(input: SearchTagInput): ComposedSearch {
 
   const all = [...positives, ...negatives];
   return {
-    tags: all.join(' ').trim(),
+    tags: all.join(separator === 'comma' ? ', ' : ' ').trim(),
     requested,
     appended: suffix.filter((token) => !NEGATIVE.test(token)),
     excluded: negatives.map((token) => token.replace(/^-+/, '')),

@@ -5,7 +5,7 @@ import type { BooruPost, Rating, RouteMatch, SearchResult, SearchSpec } from '..
 import { asRecord, classifyStatus, pickBoolean, pickNumber, pickString, readJson, shapeError } from './base.js';
 import { hostMatchesPattern, splitTags, unique } from '../shared/util.js';
 
-export const HYDRUS_VERSION = '0.1.0';
+export const HYDRUS_VERSION = '0.2.0';
 export const HYDRUS_DEFAULT_BASE = 'http://127.0.0.1:45869';
 export const HYDRUS_KEY_PARAM = 'Hydrus-Client-API-Access-Key';
 

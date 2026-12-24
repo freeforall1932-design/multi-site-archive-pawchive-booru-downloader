@@ -56,7 +56,7 @@ one dock, one list, one settings screen — while staying a *booru* tool:
 | **Browse** | Active-tab card, "this post" card, fetch card, the list of rows | `routes/detect`, `posts/get`, `browse/search`, `queue/enqueuePosts`, `history/list` |
 | **Queue** | The same rows, focused on progress: retry failed, clear finished, reset history, clear list | `queue/list`, `queue/retryFailed`, `queue/clear`, `history/clear` |
 |  | Rows carry the media badge (`pic`/`video`), the canonical **rating chip**, the profile's site type and a `saved` badge | `queue/list` (rating is stored on the row at enqueue time) |
-| **Links** | Download **tasks** (one per creator) plus the raw link list: collect a creator's off-site links, download what is missing, rescan for new uploads, pause, export/import a package | `tasks/*`, `links/list`, `links/posts`, `links/scanPost`, `links/queue`, `links/remove`, `links/clear`, `links/export`, `links/import`, `queue/enqueueLinks` |
+| **Links** | Download **tasks** (one per creator) plus the raw link list: collect a creator's off-site links, download what is missing, rescan for new uploads, pause, export/import a package | `tasks/*`, `links/list`, `links/posts`, `links/scanPosts`, `links/queue`, `links/remove`, `links/clear`, `links/export`, `links/import`, `queue/enqueueLinks` |
 | **Servers** | Full server manager (list, add/edit/validate, duplicate, delete, set default) plus diagnostics | `servers/*`, `diagnostics/info`, `userAgent/sync` |
 | **Settings** | The sectioned settings screen (identical to the options page's) | `settings/get`, `settings/save`, `servers/export|import`, `history/*`, `searches/*` |
 
@@ -209,7 +209,7 @@ Unfiled links   (a bare .txt import, a userscript export, a single URL)
 Pick a creator-archive profile, type a creator (`service/creatorId`, a creator
 URL, `tag:name` or plain text), press *Collect links*. The panel asks the worker
 for one listing page (`links/posts`) and then walks the posts one at a time
-(`links/scanPost`), showing progress as it goes; *Stop* finishes the post in
+(`links/scanPosts`), showing progress as it goes; *Stop* finishes the post in
 flight and keeps everything found so far.
 
 The run **belongs to a task** (`tasks/begin` opens it before the first request),
@@ -230,7 +230,7 @@ is duplicated, and a file you already have keeps its `done` state.
 | --- | --- |
 | **Download missing (n)** | Queues every file of the task that is not saved: new files **and** earlier failures. Files already downloaded are never fetched again (the card tells you how many it skipped). |
 | **Pause** | Drops the task's files that are still waiting in the queue and returns them to "not downloaded". A download already in flight is not interrupted. |
-| **Rescan** | Re-lists the creator, scans only posts it has not seen, and adds the files they link. |
+| **Rescan** | Re-lists the creator, scans only posts it has not seen, and adds the files they link. It works in 20-second slices and keeps asking while posts remain, so a large creator finishes over several slices instead of dying with the service worker. |
 | **Export package** | Writes both halves (below). |
 | **✕** | Removes the task. Its files stay in the list, and anything downloaded stays on disk. |
 

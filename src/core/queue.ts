@@ -16,7 +16,8 @@ import type { MirrorLinkStore } from './link-store.js';
 import type { TaskStore } from './task-store.js';
 import type { BooruClient } from './client.js';
 import type { Downloader } from './downloads.js';
-import { buildDownloadPath, buildMirrorPath } from './naming.js';
+import type { DownloadOutcome } from './downloads.js';
+import { buildDownloadPath, buildMirrorPath, fileNameOnly } from './naming.js';
 import { createAdapterContext, requireAdapter } from './registry.js';
 import type { ServerStore } from './servers.js';
 import type { SettingsStore } from './settings.js';
@@ -459,7 +460,9 @@ export class DownloadQueue {
       url,
       provider: stored?.provider ?? null,
       siteType: server?.siteType ?? stored?.siteType ?? null,
-      filename: stored?.filename ?? null,
+      // A stored filename is a full mirror path; feeding it back would nest the
+      // old `mirrors/...` path inside the new file name on every re-download.
+      filename: stored?.filename ? fileNameOnly(stored.filename) : null,
       settings: { mirrorFolderTemplate: settings.mirrorFolderTemplate },
       now: new Date(this.now()),
     });
@@ -468,7 +471,27 @@ export class DownloadQueue {
       filename: path.fullPath,
       conflictAction: settings.duplicateBehaviour === 'overwrite' ? 'overwrite' : 'uniquify',
     });
-    return { filename: path.fullPath, bytes: outcome.bytes };
+    const verified = await this.verifyDownload(outcome);
+    return { filename: path.fullPath, bytes: verified.bytes };
+  }
+
+  /**
+   * Wait for the browser to say how the transfer ended.
+   *
+   * `chrome.downloads.download()` resolves when the transfer *starts*, so without
+   * this step a Mega landing page, a 404 error page or a half-finished file all
+   * look like a saved post. Downloaders that cannot report completion (recorders,
+   * the browser preview) return `unverified` and are taken at their word.
+   */
+  private async verifyDownload(outcome: DownloadOutcome): Promise<{ bytes: number | null; mime: string | null }> {
+    const completion = await this.deps.downloader.whenComplete?.(outcome);
+    if (!completion || completion.state === 'unverified') {
+      return { bytes: outcome.bytes ?? null, mime: null };
+    }
+    if (completion.state === 'failed') {
+      throw new BooruError(completion.error, { kind: completion.kind, hint: completion.hint ?? null });
+    }
+    return { bytes: completion.bytes ?? outcome.bytes ?? null, mime: completion.mime };
   }
 
   private async processItem(item: QueueItem, settings: ExtensionSettings): Promise<{ filename: string; bytes: number | null }> {
@@ -512,6 +535,9 @@ export class DownloadQueue {
       filename: path.fullPath,
       conflictAction: settings.duplicateBehaviour === 'overwrite' ? 'overwrite' : 'uniquify',
     });
+    // Only a transfer the browser finished counts as saved; a landing page or an
+    // interrupted file must not enter the history the listing skips by.
+    const verified = await this.verifyDownload(outcome);
     // Remember the success so the listing can skip this post next time. A history
     // failure must never fail the download itself.
     if (this.deps.history) {
@@ -524,14 +550,14 @@ export class DownloadQueue {
           label: item.label,
           filename: path.fullPath,
           postUrl: post.postUrl,
-          bytes: outcome.bytes,
+          bytes: verified.bytes,
           at: new Date(this.now()).toISOString(),
         });
       } catch {
         /* non-fatal: the file is on disk either way */
       }
     }
-    return { filename: path.fullPath, bytes: outcome.bytes };
+    return { filename: path.fullPath, bytes: verified.bytes };
   }
 }
 

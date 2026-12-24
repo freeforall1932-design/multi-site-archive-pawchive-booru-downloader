@@ -142,7 +142,7 @@ is always `{ ok: true, data }` or `{ ok: false, error: { message, kind, hint } }
 servers/  list · save · remove · duplicate · setDefault · validate · validateDraft
           clearCredentials · export · import
 browse/   search                      (adds the tag blacklist before the adapter sees it)
-links/    list · posts · scanPost · queue · remove · clear · export · import
+links/    list · posts · scanPosts (batch) · scanPost · queue · remove · clear · export · import
           (the Links tab: one listing page → one scan per post → durable list)
 tasks/    list · begin · import · export · run · pause · rescan · remove
           (one task per creator: start it, pause it, rescan it, package it)
@@ -173,7 +173,7 @@ Rules enforced by the router:
   *endpoint mismatch* from *rate limiting* from *network failure*.
 - `downloads/post` re-checks the rating filter before saving a file.
 - `links/import` classifies imported URLs with `filter: 'any'` and no own-host
-  rule: a file the user hands over *is* the instruction. `links/scanPost` is the
+  rule: a file the user hands over *is* the instruction. `links/scanPosts` is the
   opposite - it applies the configured rules and skips the site's own host, whose
   files the adapter already downloads.
 
@@ -238,11 +238,20 @@ their navigation model is different.
 links/posts { serverId, query, page }
   └─ adapter listing (one page) → deduplicate by postUrl → post refs
 
-links/scanPost { serverId, postId, postUrl?, postTitle?, creator? }
-  ├─ client.getPostPayload  ← the *raw* post JSON (attachment rows drop `content`)
-  ├─ extractUrlsFromPayload → classifyMirrorLink (providers/extensions/download
-  │                            paths/hash; own host always skipped)
-  └─ MirrorLinkStore.add    → merge by URL id; report added/duplicate
+links/scanPosts { serverId, posts[], creator?, taskId? }   ← what the panel sends
+  ├─ per post: client.getPostPayload ← the *raw* post JSON (attachment rows
+  │           drop `content`), then extractUrlsFromPayload → classifyMirrorLink
+  │           (providers/extensions/download paths/hash; own host is skipped)
+  └─ one MirrorLinkStore.add for the whole batch → merge by URL id
+       (a per-post loop rewrote the entire link list once per post, which is what
+       made a 2,000-post creator crawl; `links/scanPost` still reads one post)
+
+queue/run → Downloader.download  (resolves when Chrome *starts* the transfer)
+           └─ Downloader.whenComplete → chrome.downloads.onChanged
+                complete + HTML mime  → failed (`parse-failure`: a saved landing page)
+                complete + danger     → failed (`blocked`: Chrome refused the file)
+                interrupted           → failed (mapped from `item.error`)
+                still running         → unverified (a slow file is not an error)
 
 links/queue → queue.enqueueLinks      → one `link` row per URL (`link:<url>`)
 links/export / links/import           → formatLinkExport / parseLinkExport (round-trip)

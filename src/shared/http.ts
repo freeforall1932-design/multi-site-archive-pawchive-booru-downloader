@@ -103,13 +103,23 @@ export class RateLimiter {
   }
 }
 
-function parseRetryAfter(headers: Headers): number | null {
+/** Longest we honour a server's Retry-After before falling back to our own backoff. */
+export const MAX_RETRY_AFTER_MS = 5 * 60_000;
+
+/**
+ * `Retry-After` in milliseconds, bounded.
+ *
+ * A host (or a misconfigured proxy) answering `Retry-After: 86400` used to park
+ * the whole queue for a day with no way to tell why. Five minutes is longer than
+ * any booru asks for and short enough that the panel keeps showing progress.
+ */
+export function parseRetryAfter(headers: Headers, capMs = MAX_RETRY_AFTER_MS): number | null {
   const value = headers.get('retry-after');
   if (!value) return null;
   const seconds = Number(value);
-  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+  if (Number.isFinite(seconds)) return Math.min(Math.max(0, seconds * 1000), capMs);
   const date = Date.parse(value);
-  if (!Number.isNaN(date)) return Math.max(0, date - Date.now());
+  if (!Number.isNaN(date)) return Math.min(Math.max(0, date - Date.now()), capMs);
   return null;
 }
 
@@ -131,7 +141,7 @@ function headersToRecord(headers: Headers): Record<string, string> {
 export class HttpClient {
   private readonly fetchImpl: FetchLike;
   private readonly defaultTimeoutMs: number;
-  private readonly maxRetries: number;
+  private maxRetries: number;
   private readonly retryBaseDelayMs: number;
   private readonly now: () => number;
   private readonly sleepImpl: (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -147,6 +157,21 @@ export class HttpClient {
     this.sleepImpl = options.sleepImpl ?? sleep;
     if (options.onEvent) this.onEvent = options.onEvent;
     this.rateLimiter = new RateLimiter(options.minIntervalMs ?? 0, this.now, this.sleepImpl);
+  }
+
+  /**
+   * Change the attempt budget after construction.
+   *
+   * Settings → "Retries per request" had no effect because the worker built the
+   * client once with a hard-coded 3; the service worker now applies the stored
+   * value on load and whenever settings change.
+   */
+  setMaxRetries(maxRetries: number): void {
+    if (Number.isFinite(maxRetries)) this.maxRetries = Math.max(1, Math.min(8, Math.trunc(maxRetries)));
+  }
+
+  get retries(): number {
+    return this.maxRetries;
   }
 
   private emit(event: HttpEvent): void {

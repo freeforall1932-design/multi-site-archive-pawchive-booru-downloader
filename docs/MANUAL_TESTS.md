@@ -1,6 +1,6 @@
 # Manual test plan
 
-The automated suite (533 tests) covers the adapters, the shared services, the
+The automated suite (558 tests) covers the adapters, the shared services, the
 panel's shared logic, the mirror-link rules, download tasks and the message
 protocol. This document covers what only a
 human can check: the real extension in a real browser, the UI states, and the

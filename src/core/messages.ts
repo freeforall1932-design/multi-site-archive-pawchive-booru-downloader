@@ -42,6 +42,15 @@ export type UiRequest =
   | { type: 'routes/detect'; payload: { url: string } }
   | { type: 'links/list' }
   | { type: 'links/posts'; payload: { serverId: string; query: string; page: number } }
+  | {
+      type: 'links/scanPosts';
+      payload: {
+        serverId: string;
+        posts: Array<{ id: string; postUrl?: string | null; label?: string | null }>;
+        creator?: string | null;
+        taskId?: string | null;
+      };
+    }
   | { type: 'links/scanPost'; payload: { serverId: string; postId: string; postUrl?: string | null; postTitle?: string | null; creator?: string | null; taskId?: string | null } }
   | { type: 'links/queue'; payload: { ids: string[] } }
   | { type: 'links/remove'; payload: { ids: string[] } }
@@ -54,7 +63,19 @@ export type UiRequest =
   | { type: 'tasks/export'; payload: { taskId: string } }
   | { type: 'tasks/run'; payload: { taskId: string; mode?: 'missing' | 'all'; start?: boolean } }
   | { type: 'tasks/pause'; payload: { taskId: string } }
-  | { type: 'tasks/rescan'; payload: { taskId: string; maxPosts?: number } }
+  | {
+      type: 'tasks/rescan';
+      payload: {
+        taskId: string;
+        maxPosts?: number;
+        /**
+         * How long this pass may run before it must answer. The service worker is
+         * killed after ~5 minutes, so the panel asks for bounded slices and keeps
+         * going while `hasMore` says the creator has posts left.
+         */
+        timeBudgetMs?: number;
+      };
+    }
   | { type: 'tasks/remove'; payload: { taskId: string; keepFiles?: boolean } }
   | { type: 'queue/list' }
   | { type: 'queue/enqueue'; payload: { items: EnqueueInput[] } }
@@ -108,6 +129,13 @@ export interface ResponseMap {
   'links/list': { links: MirrorLink[]; stats: MirrorLinkStats };
   'links/posts': { posts: Array<{ id: string; label: string; postUrl: string }>; hasMore: boolean; totalCount: number | null; page: number };
   'links/scanPost': { added: MirrorLink[]; duplicates: number; total: number };
+  'links/scanPosts': {
+    added: MirrorLink[];
+    duplicates: number;
+    total: number;
+    /** Posts whose payload could not be read; they stay unscanned for the next pass. */
+    failed: number;
+  };
   'links/queue': { queued: number; skipped: number; invalid: number; links: MirrorLink[]; stats: MirrorLinkStats };
   'links/remove': { removed: number; links: MirrorLink[]; stats: MirrorLinkStats };
   'links/clear': { removed: number; links: MirrorLink[]; stats: MirrorLinkStats };

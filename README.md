@@ -294,7 +294,7 @@ uses `-explicit`; Hydrus and Kemono have no ratings and report the filter as uns
 | --- | --- |
 | `npm run build` | Removes `dist/`, compiles `src/` with `tsc`, copies HTML/CSS/manifest, renders the 4 PNG icons, writes `dist/build-info.json` |
 | `npm run typecheck` | Strict type check of `src/` and of `src/` + `tests/` |
-| `npm test` | Vitest suite (533 tests across 25 files) |
+| `npm test` | Vitest suite (558 tests across 28 files) |
 | `npm run smoke` | Drives the **built** `dist/` bundle end-to-end against the mock booru (92 checks: manifest, service worker wiring, side-panel page, masking, validation kinds, browse, download naming, queue draining, history notebooks, selective runs, settings, diagnostics) and then boots the built **panel bundle** and the **options bundle** on a DOM mock, drives a real query and a real mirror-link collection through the panel, and walks all five panel tabs |
 | `npm run test:watch` | Vitest in watch mode |
 | `npm run verify` | `typecheck` → `build` → `test` |

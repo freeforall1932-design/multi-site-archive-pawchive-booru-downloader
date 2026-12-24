@@ -41,7 +41,7 @@ collector (`0.2.x`).
 | Popup + content-script download button | ✅ | `src/popup/popup.ts`, `src/content/post-button.ts` |
 | Diagnostics + credential-free traces | ✅ | `src/ui/diagnostics-view.ts`, `src/core/router.ts` |
 | Offline preview harness + mock booru | ✅ | `dev/preview/`, `src/preview/`, `scripts/preview-server.mjs` |
-| Tests for adapters and shared logic | ✅ | `tests/` — 533 tests across 25 files, all passing (incl. the e621 2026 format, the failure-word rules, Pawchive file hosts, queue persistence, focus retention and panel logic) |
+| Tests for adapters and shared logic | ✅ | `tests/` — 558 tests across 28 files, all passing (incl. the e621 2026 format, the failure-word rules, Pawchive file hosts, queue persistence, focus retention and panel logic) |
 | Docs | ✅ | `README.md`, `docs/{SIDEPANEL,ARCHITECTURE,ADAPTER_CONTRACT,SECURITY,MANUAL_TESTS,WORKLIST}.md`, `userscripts/README.md` |
 
 ### Fixed in the 2026-12 review pass
@@ -63,16 +63,29 @@ collector (`0.2.x`).
 | `-gore` in the global suffix stays an exclusion; `{ext}` is not doubled when a name is truncated; history writes are serialised; the blob fallback fails with a message instead of a `TypeError` | `src/core/settings.ts`, `src/core/naming.ts`, `src/core/history.ts`, `src/core/downloads.ts` |
 | The preview server only serves `dist/` and `dev/` (no `.git/` or `reference/` over the LAN) | `scripts/preview-server.mjs` |
 
-Still open (deliberately): download completion is reported from
-`chrome.downloads.onChanged` rather than at request time, a bounded/time-sliced
-rescan for large creators, and per-site golden fixtures recorded from the live
-APIs.
+### Fixed in the phase-A pass (2026-12, after the review)
+
+| Fix | Where |
+| --- | --- |
+| A row is `done` only when `chrome.downloads.onChanged` says the transfer finished; an interrupted file, a hostile `danger` verdict or a *saved landing page* (HTML served under a `.zip` name) fails the row with the browser's reason - and no longer enters the history the listing skips by | `src/core/downloads.ts`, `src/core/queue.ts`, `tests/core/download-completion.test.ts` |
+| A rescan is time-sliced (20 s / 200 posts per message) and the panel keeps asking while `hasMore` says the creator has posts left, so a 200-post creator no longer has to finish inside one service-worker message | `src/core/router.ts`, `src/panel/panel.ts`, `tests/core/phase-a-regressions.test.ts` |
+| Tick marks only ever cover rows the media filter shows ("Videos only" no longer queues images it then hides); "Download page" downloads the page it just listed, not every row ticked from earlier listings; a new query resets `~N match(es)`; a failed `tasks/begin` cannot leave a stale task id behind | `src/core/selection.ts`, `src/panel/panel.ts`, `tests/core/selection.test.ts` |
+| Settings → "Retries per request" reaches the shared HTTP client (it was hard-coded to 3), and `autoStartQueue` now also governs "Download selected" (off = rows are queued, the dock's Start runs them) | `src/background/service-worker.ts`, `src/shared/http.ts`, `src/panel/panel.ts` |
+| The host-permission card describes - and requests - the origin of the *selected* profile instead of the first one | `src/panel/panel.ts`, `src/options/options.ts` |
+| Link collection commits once per batch (`links/scanPosts`) instead of rewriting the whole link list per post, and a re-download reuses the bare stored filename instead of nesting the old `mirrors/…` path inside the new name | `src/core/router.ts`, `src/core/naming.ts`, `src/core/queue.ts`, `tests/core/phase-a-regressions.test.ts` |
+| Comma-syntax sites (Philomena family, Hydrus) keep commas and multi-word tags in the composed query; a link line like `Pack 1: https://…` is read instead of dropped; `Wolf - Part 2` keeps its dashes | `src/core/search.ts`, `src/core/links.ts`, `tests/core/phase-a-regressions.test.ts` |
+| `Retry-After` is capped at five minutes; adapter versions bumped to 0.2.0; the dead `importLinks` helper is gone; CI runs typecheck → tests → build → smoke on every push and PR | `src/shared/http.ts`, `src/adapters/*.ts`, `src/panel/panel.ts`, `.github/workflows/ci.yml` |
+
+Still open (deliberately): per-site golden fixtures recorded from the live APIs,
+and the phase-B research items (e621 `mode=extended` tag categories, what the
+Pawchive search API really accepts, scoping the User-Agent DNR rule to the
+extension, and the open PR #5).
 
 ### Verification snapshot
 
 ```
 npm run typecheck   → clean (src + tests, strict TS, noUncheckedIndexedAccess)
-npm test            → 533 passed (25 files)
+npm test            → 558 passed (28 files)
 npm run build       → dist/ with manifest, 4 icons, build-info.json
 npm run smoke       → 92/92 checks against the built dist/ bundle (including
                       "content script parses as a classic script") (incl. booting
@@ -114,8 +127,13 @@ by the suite. Live behaviour is covered by `docs/MANUAL_TESTS.md`.
   starts when the dock button (or the content-script button on a post page) asks
   for a run. `settings.autoStartQueue` only controls whether "Download selected"
   also starts the run.
-- **Newly listed rows arrive ticked**, and a row you untick stays unticked across
-  refreshes (selection is reconciled against a snapshot of pending ids).
+- **Newly listed rows arrive ticked** - but only rows the media filter shows, and a
+  row you untick stays unticked across refreshes (selection is reconciled against a
+  snapshot of the visible pending ids).
+- **A row is `done` only when the browser finished the transfer.** The queue follows
+  `chrome.downloads.onChanged`; an interrupted file fails with the browser's reason,
+  and a *web page saved under a file extension* (a Mega/Drive landing page) fails as
+  `parse-failure` instead of entering the history and hiding the post forever.
 - **The tag blacklist is applied in the router**, once, for every surface; the
   *global suffix* is applied by the adapters (which also de-duplicate it against
   your own tags), so neither is ever added twice.

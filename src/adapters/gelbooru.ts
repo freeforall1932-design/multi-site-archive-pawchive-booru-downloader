@@ -18,7 +18,7 @@ import {
 } from './base.js';
 import { hostMatchesPattern, splitTags, unique } from '../shared/util.js';
 
-export const GELBOORU_VERSION = '0.1.0';
+export const GELBOORU_VERSION = '0.2.0';
 export const GELBOORU_DEFAULT_BASE = 'https://gelbooru.com';
 
 /** Gelbooru ratings: general / sensitive / questionable / explicit. */

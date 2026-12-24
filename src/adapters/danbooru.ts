@@ -20,7 +20,7 @@ import {
 } from './base.js';
 import { hostMatchesPattern, splitTags, unique } from '../shared/util.js';
 
-export const DANBOORU_VERSION = '0.1.0';
+export const DANBOORU_VERSION = '0.2.0';
 export const DANBOORU_DEFAULT_BASE = 'https://danbooru.donmai.us';
 
 /** Danbooru ratings: g (general) / s (sensitive) / q (questionable) / e (explicit). */

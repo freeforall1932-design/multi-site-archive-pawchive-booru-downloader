@@ -91,6 +91,22 @@ async function applyUiMode(reason: string): Promise<void> {
   console.info(`[booru] toolbar opens ${usePanel ? 'the side panel' : 'the popup'} (${reason})`);
 }
 
+/**
+ * Apply Settings → "Retries per request" to the shared client.
+ *
+ * The client is a module singleton, so a one-time constructor argument would
+ * freeze the value the profile happened to have at install time.
+ */
+async function applyRetryBudget(reason: string): Promise<void> {
+  try {
+    const current = await settings.get();
+    http.setMaxRetries(current.maxRetries);
+    console.info(`[booru] retry budget ${http.retries} (reason: ${reason})`);
+  } catch (error) {
+    console.warn('[booru] retry budget could not be read:', error instanceof Error ? error.message : String(error));
+  }
+}
+
 async function refreshUserAgentRules(reason: string): Promise<void> {
   try {
     const [currentSettings, currentServers] = await Promise.all([settings.get(), servers.list()]);
@@ -109,6 +125,7 @@ globalThis.chrome?.runtime?.onInstalled?.addListener((details) => {
   void (async () => {
     await migrateStorage(area);
     await applyUiMode(`install:${details.reason}`);
+    await applyRetryBudget(`install:${details.reason}`);
     await refreshUserAgentRules(`install:${details.reason}`);
     const count = await servers.count();
     console.info(`[booru] Booru Server Manager ${VERSION} ready - ${count} saved server profile(s)`);
@@ -118,6 +135,7 @@ globalThis.chrome?.runtime?.onInstalled?.addListener((details) => {
 globalThis.chrome?.runtime?.onStartup?.addListener(() => {
   void (async () => {
     await applyUiMode('startup');
+    await applyRetryBudget('startup');
     await refreshUserAgentRules('startup');
   })();
 });
@@ -125,6 +143,8 @@ globalThis.chrome?.runtime?.onStartup?.addListener(() => {
 // The worker starts cold for every message burst, so re-apply the stored choice
 // on load: a `popup`-mode profile must not lose its popup after a restart.
 void applyUiMode('worker-start');
+// The worker is cold on every message burst; the stored budget wins over the default.
+void applyRetryBudget('worker-start');
 
 // Another context wrote settings/servers: drop caches so the worker re-reads them.
 globalThis.chrome?.storage?.onChanged?.addListener((changes, areaName) => {
@@ -134,8 +154,9 @@ globalThis.chrome?.storage?.onChanged?.addListener((changes, areaName) => {
   if (STORAGE_KEYS.history in changes) history.invalidate();
   if (STORAGE_KEYS.searches in changes) searches.invalidate();
   if (STORAGE_KEYS.settings in changes) {
-    const next = changes[STORAGE_KEYS.settings]?.newValue as { uiMode?: string } | undefined;
+    const next = changes[STORAGE_KEYS.settings]?.newValue as { uiMode?: string; maxRetries?: number } | undefined;
     if (next?.uiMode) void applyUiMode('settings-change');
+    if (typeof next?.maxRetries === 'number') http.setMaxRetries(next.maxRetries);
   }
 });
 

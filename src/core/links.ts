@@ -454,6 +454,7 @@ export interface ParsedLinkExport {
 export function parseLinkExport(text: string): ParsedLinkExport {
   const links: string[] = [];
   const contexts = new Map<string, LinkContext>();
+  const urlsSeen = new Set<string>();
   let current: LinkContext = {};
   let sections = 0;
 
@@ -482,21 +483,39 @@ export function parseLinkExport(text: string): ParsedLinkExport {
       continue;
     }
 
-    const url = normalizeLinkUrl(line.replace(/^[-*•+]\s*/, '').trim());
-    if (!url) continue;
-    links.push(url);
-    contexts.set(url, { ...current });
+    const cleaned = line.replace(/^[-*•+]\s*/, '').trim();
+    // A line may describe the file before it names it (`Pack 1: https://…`,
+    // `Part 2 - https://…`). Reading only lines that *start* with a URL dropped
+    // exactly those entries from a hand-written or re-exported list.
+    const direct = normalizeLinkUrl(cleaned);
+    if (direct) {
+      links.push(direct);
+      contexts.set(direct, { ...current });
+      continue;
+    }
+    for (const found of extractUrlsFromText(cleaned)) {
+      if (urlsSeen.has(found)) continue;
+      urlsSeen.add(found);
+      links.push(found);
+      contexts.set(found, { ...current });
+    }
   }
 
   return { links: uniqueBy(links, (url) => url), contexts, sections };
 }
 
-/** `Some title — https://…` → `['Some title', 'https://…']`. */
+/**
+ * `Some title — https://…` → `['Some title', 'https://…']`.
+ *
+ * The URL is located and everything before it is the title: splitting on a dash
+ * cut titles like `Wolf - Part 2` down to `Wolf`.
+ */
 function splitTitleAndUrl(value: string): [string, string | null] {
-  const parts = value.split(/\s+[—–-]\s+/);
-  const title = (parts[0] ?? value).trim();
-  const url = normalizeLinkUrl(parts[1]?.trim() ?? '');
-  return [title || url || 'section', url];
+  const url = normalizeLinkUrl(value) ?? extractUrlsFromText(value)[0] ?? null;
+  if (!url) return [value.trim() || 'section', null];
+  const at = value.indexOf(url);
+  const rawTitle = (at > 0 ? value.slice(0, at) : '').replace(/[\s—–-]+$/, '').trim();
+  return [rawTitle || url, url];
 }
 
 /** Human label for a link row: the post title, else the provider, else the host. */

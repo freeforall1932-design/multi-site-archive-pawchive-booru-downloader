@@ -5,7 +5,7 @@ import type { BooruPost, Rating, RouteMatch, SearchResult, SearchSpec, SiteType 
 import { asRecord, classifyStatus, pickString, readJson, shapeError } from './base.js';
 import { hostMatchesPattern, unique } from '../shared/util.js';
 
-export const KEMONO_VERSION = '0.1.0';
+export const KEMONO_VERSION = '0.2.0';
 /** Kemono's API always pages by 50. */
 export const KEMONO_PAGE_SIZE = 50;
 

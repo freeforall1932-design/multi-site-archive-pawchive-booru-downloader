@@ -20,7 +20,7 @@ import {
 } from './base.js';
 import { hostMatchesPattern, splitTags, unique } from '../shared/util.js';
 
-export const E621_VERSION = '0.1.0';
+export const E621_VERSION = '0.2.0';
 export const E621_DEFAULT_BASE = 'https://e621.net';
 export const E621_SAFE_BASE = 'https://e926.net';
 

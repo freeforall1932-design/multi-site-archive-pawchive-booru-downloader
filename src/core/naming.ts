@@ -97,6 +97,17 @@ export function renderTemplate(template: string, tokens: TemplateTokens): string
   return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (_match, token: string) => tokens[token] ?? '');
 }
 
+/**
+ * The last segment of a stored path (`mirrors/mega/xyz.zip` -> `xyz.zip`).
+ *
+ * Stored link filenames are whole mirror paths; re-downloading must reuse the
+ * bare name, or every retry would nest the previous folder inside the new file.
+ */
+export function fileNameOnly(path: string): string {
+  const parts = path.split('/').filter(Boolean);
+  return parts[parts.length - 1] ?? path;
+}
+
 /** Does the rendered filename already end with the post's extension? */
 function hasExtension(filename: string, ext: string): boolean {
   return new RegExp(`\\.${ext.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i').test(filename);
