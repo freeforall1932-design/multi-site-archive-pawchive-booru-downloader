@@ -125,15 +125,44 @@ Nineteen files exist only in PR #5; ten exist only here. The two lines of work
 fix different halves of the same code, and PR #5 predates the November API change
 in three of the five supported site families.
 
-**Recommendation:** close PR #5 as superseded, and re-open the two ideas worth
-keeping as small follow-ups:
+### Harvest check: every file that exists only in PR #5
 
-1. **A dedicated Pawchive adapter** instead of the shared Kemono one — worth it
-   only if Pawchive's API keeps diverging (creator listings, `q` rules, per-file
-   `server`, session-cookie favourites).
-2. **One metadata budget for a site rather than a profile** — *adopted* here in
-   its general form: `rateKeyFor(server)` now buckets by host, so two profiles for
-   the same site share one rate limiter.
+Nineteen files; each was read and judged against the current tree.
+
+| PR #5 file(s) | Verdict |
+| --- | --- |
+| `src/core/request-policy.ts` (6 lines) | **Nothing to gain** — it is a Pawchive-only special case for the rate-limit bucket; this branch already buckets by host for every site (`rateKeyFor`). |
+| `src/ui/ordered-updates.ts` (25 lines) | **Nothing to gain yet** — a serialiser for superseded UI responses with no caller in PR #5 either; adopting it would add dead code. |
+| `src/ui/post-image.ts` (114 lines) + `tests/core/hydrus-thumbnail-ui.test.ts` | **Real, but not portable in this pass** — see the Hydrus follow-up below. |
+| `src/adapters/pawchive.ts` (a second Pawchive adapter) + `tests/{adapters/pawchive,pawchive-all-files,pawchive-scope}.test.ts` | **Not adopted** — the shared Kemono adapter passes its own Pawchive tests here, and the PR's tests assert product changes we have not made (dropping the discontinued archive hosts, remapping legacy task packages), which need a decision rather than a port. |
+| `tests/core/{mega-links,original-only,ui-interactions,panel-queue-ui,content-button,server-form,platform,preview-server,preview-media,request-policy,hydrus-security}.test.ts` | **Not portable** — they import modules that only exist in PR #5 (`ui/post-image`, `ui/ordered-updates`, `ui/panel-queue`'s older API, `adapters/pawchive`, `core/request-policy`) or assert those product changes. Running them here fails at import or on the first assertion. |
+| `docs/FURRY34_INVESTIGATION.md` | A write-up of one third-party site's original-quality behaviour; no product code depends on it. |
+
+### The one item worth a follow-up PR: Hydrus credentials in URLs
+
+PR #5 was right about this, and this branch still gets it wrong: `hydrus.ts` puts
+`Hydrus-Client-API-Access-Key` **in the query string** of every file and thumbnail
+URL (`hydrusFileUrl(..., key, kind)`). Those URLs then land in
+`chrome.downloads` history, the panel DOM (`<img src>`), diagnostics and the
+exports — which contradicts the documented invariant that the UI never sees a
+stored secret.
+
+Doing it properly needs three things together, so it belongs in its own change:
+
+1. the key moves to the `Hydrus-Client-API-Access-Key` **header** on every
+   worker request;
+2. a `declarativeNetRequest` `modifyHeaders` rule (scoped with
+   `initiatorDomains: [runtime.id]`, exactly like the User-Agent rule) so
+   `chrome.downloads.download()` can fetch a secret-free URL;
+3. a `posts/thumbnail` worker endpoint returning a data URL, because an
+   `<img src>` request is page-initiated and cannot carry the header — that needs
+   a binary path in `HttpClient` (it currently reads text only) plus lazy image
+   loading in the panel.
+
+**Recommendation:** merge PR #5 for its record, but treat its code as superseded;
+track the three-step Hydrus fix as the next change (it is the only security item
+left in this area), and re-open the dedicated-Pawchive-adapter question only if
+that API keeps diverging.
 
 ## 6. Decisions left open
 

@@ -100,6 +100,13 @@ Still open (needs a decision): `LICENSE`, what to do with `reference/`,
 `chrome.alarms` for auto-resume rescans, and a real-browser confirmation that the
 scoped User-Agent rule still applies.
 
+Known gap with a scoped plan (from the PR #5 harvest, see
+`docs/RESEARCH_2026-12.md`): Hydrus still carries its access key in the query
+string of file/thumbnail URLs, which puts it in the browser's download history and
+in the panel DOM. The fix is a header + a scoped DNR rule + a `posts/thumbnail`
+endpoint (which needs a binary path in `HttpClient`), so it goes in its own
+change.
+
 ### Verification snapshot
 
 ```
