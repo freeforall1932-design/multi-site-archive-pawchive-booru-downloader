@@ -339,7 +339,11 @@ export const e621Adapter: BooruAdapter = {
 
   buildPostRequest(ctx, postId): HttpRequestSpec {
     const bare: HttpRequestSpec = {
-      url: `${ctx.baseUrl}/posts/${encodeURIComponent(postId)}.json`,
+      // `mode=extended` keeps `tags` grouped by category (general / artist /
+      // character / copyright / species / contributor / lore / meta / invalid);
+      // without it a single post has one flat list and the artist + character
+      // columns (and `{artist}` in file names) are empty.
+      url: `${ctx.baseUrl}/posts/${encodeURIComponent(postId)}.json?mode=extended`,
       method: 'GET',
       headers: { Accept: 'application/json' },
       tag: 'e621',

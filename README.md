@@ -294,7 +294,7 @@ uses `-explicit`; Hydrus and Kemono have no ratings and report the filter as uns
 | --- | --- |
 | `npm run build` | Removes `dist/`, compiles `src/` with `tsc`, copies HTML/CSS/manifest, renders the 4 PNG icons, writes `dist/build-info.json` |
 | `npm run typecheck` | Strict type check of `src/` and of `src/` + `tests/` |
-| `npm test` | Vitest suite (558 tests across 28 files) |
+| `npm test` | Vitest suite (568 tests across 29 files) |
 | `npm run smoke` | Drives the **built** `dist/` bundle end-to-end against the mock booru (92 checks: manifest, service worker wiring, side-panel page, masking, validation kinds, browse, download naming, queue draining, history notebooks, selective runs, settings, diagnostics) and then boots the built **panel bundle** and the **options bundle** on a DOM mock, drives a real query and a real mirror-link collection through the panel, and walks all five panel tabs |
 | `npm run test:watch` | Vitest in watch mode |
 | `npm run verify` | `typecheck` → `build` → `test` |
@@ -352,6 +352,7 @@ userscripts/   the standalone Pawchive Link Collector userscript + its README
 | [docs/MANUAL_TESTS.md](docs/MANUAL_TESTS.md) | Step-by-step manual test plan with expected results |
 | [docs/TASKS.md](docs/TASKS.md) | Download tasks explained: the "send it to a friend" model, every design option that was considered, and what is parked |
 | [docs/WORKLIST.md](docs/WORKLIST.md) | Implemented scope, known gaps and next steps |
+| [docs/RESEARCH_2026-12.md](docs/RESEARCH_2026-12.md) | Live-API evidence from the December 2026 research pass (e621 `mode=extended`, Pawchive search rules, DNR scoping, PR #5 triage) |
 | [userscripts/README.md](userscripts/README.md) | The standalone Pawchive Link Collector userscript (install, usage, Greasy Fork link) |
 
 ## Status

@@ -29,6 +29,16 @@ export interface KemonoOptions {
   fileHost?: (baseUrl: string, node: number | null, serverUrl: string | null) => string;
   /** Where `/thumbnail/data/<path>` previews are served (defaults to the site host). */
   thumbnailHost?: (baseUrl: string) => string;
+  /**
+   * What the site's `/posts` search really accepts.
+   *
+   * Measured on pawchive.pw (2026-12): `?tag=` is ignored (the whole recent feed
+   * comes back), `?q=` filters by title/body but is ignored below 3 characters,
+   * and `?service=` does not narrow the feed. So a `tag:` query must be sent as
+   * `q=`, and a too-short query must be reported instead of silently returning
+   * every post on the site.
+   */
+  search?: { minQueryLength?: number; tagAsQuery?: boolean };
 }
 
 /**
@@ -359,8 +369,23 @@ export function createKemonoAdapter(options: KemonoOptions): BooruAdapter {
         url = new URL(`${ctx.baseUrl}/api/v1/${encodeURIComponent(query.service)}/user/${encodeURIComponent(query.user)}/posts`);
       } else {
         url = new URL(`${ctx.baseUrl}/api/v1/posts`);
-        if (query.kind === 'tag') url.searchParams.set('tag', query.tag);
-        else if (query.q) url.searchParams.set('q', query.q);
+        const minLength = options.search?.minQueryLength ?? 1;
+        const term = query.kind === 'tag' ? query.tag : query.q;
+        if (term && options.search?.tagAsQuery && term.trim().length < minLength) {
+          throw new BooruError(
+            `${displayName} ignores search terms shorter than ${minLength} characters, so this query would list every recent post`,
+            {
+              kind: 'incomplete-config',
+              hint: `Type at least ${minLength} characters, or open the creator (service/creatorId) instead.`,
+            },
+          );
+        }
+        if (query.kind === 'tag') {
+          if (options.search?.tagAsQuery) url.searchParams.set('q', query.tag);
+          else url.searchParams.set('tag', query.tag);
+        } else if (query.q) {
+          url.searchParams.set('q', query.q);
+        }
       }
       url.searchParams.set('o', String(offset));
       return { url: url.toString(), method: 'GET', headers: { Accept: 'application/json' }, tag: options.siteType, label: 'List posts' };
@@ -509,6 +534,8 @@ export const coomerAdapter: BooruAdapter = createKemonoAdapter({
  */
 export const pawchiveAdapter: BooruAdapter = createKemonoAdapter({
   siteType: 'pawchive',
+  // `?tag=` is ignored and `?q=` needs three characters (see KemonoOptions.search).
+  search: { minQueryLength: 3, tagAsQuery: true },
   displayName: 'Pawchive',
   baseUrl: 'https://pawchive.pw',
   label: 'Pawchive',

@@ -1,6 +1,6 @@
 # Manual test plan
 
-The automated suite (558 tests) covers the adapters, the shared services, the
+The automated suite (568 tests) covers the adapters, the shared services, the
 panel's shared logic, the mirror-link rules, download tasks and the message
 protocol. This document covers what only a
 human can check: the real extension in a real browser, the UI states, and the
@@ -319,3 +319,17 @@ button falls back to the options page.
   you granted for custom instances.
 - Preview harness: press **Reset preview data** (or clear `bsm-preview:*` keys in
   DevTools → Application → Local Storage).
+
+## User-Agent rule stays inside the extension
+
+1. Save an e621 profile with a username/API key and open `https://e621.net` in a
+   normal tab.
+2. In DevTools → Network, look at a request the *page* makes
+   (`/posts.json` from the site's own script) and confirm its `User-Agent` is the
+   browser's normal one.
+3. Trigger the extension's own request (press *Fetch* in the panel) and confirm
+   that one carries `BooruServerManager/0.2.0 (by <username> on e621)`.
+
+The rule's condition is pinned by `tests/adapters/research-2026-12.test.ts`, but
+only a real browser proves Chrome still matches it after the
+`initiatorDomains` scope was added.

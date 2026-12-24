@@ -10,7 +10,7 @@ import type {
   ServerConfig,
 } from '../shared/types.js';
 import { DEFAULT_SAFE_RATINGS } from '../shared/types.js';
-import { clamp, unique } from '../shared/util.js';
+import { clamp, hostOf, unique } from '../shared/util.js';
 import type { BooruAdapter } from './adapter.js';
 import { createAdapterContext, detectRoute, getAdapter, listAdapters, requireAdapter } from './registry.js';
 import type { ServerStore } from './servers.js';
@@ -34,6 +34,20 @@ export interface ResolvedTarget {
  * Nothing above this layer knows which booru it is dealing with: site
  * behaviour is reached exclusively through the adapter contract.
  */
+/**
+ * The rate-limit bucket for a profile.
+ *
+ * A site's request budget belongs to the host (and the IP behind it), not to the
+ * profile row: two saved profiles for e621.net - an anonymous one and an
+ * API-key one, say - used to hold two independent buckets and between them send
+ * twice the allowed rate. Sharing one bucket per host keeps the spacing honest
+ * for every profile that talks to the same site.
+ */
+export function rateKeyFor(server: Pick<ServerConfig, 'id' | 'baseUrl'>): string {
+  const host = hostOf(server.baseUrl);
+  return host ? `host:${host}` : `server:${server.id}`;
+}
+
 export class BooruClient {
   constructor(private readonly deps: BooruClientDeps) {}
 
@@ -94,7 +108,7 @@ export class BooruClient {
     };
     const request = adapter.buildSearchRequest(ctx, fullSpec);
     const snapshot = await this.deps.http.request(request, {
-      rateKey: `server:${server.id}`,
+      rateKey: rateKeyFor(server),
       minIntervalMs: Math.max(settings.minRequestIntervalMs, adapter.capabilities.minRequestIntervalMs),
     });
     return adapter.parseSearchResponse(snapshot, fullSpec, ctx);
@@ -106,7 +120,7 @@ export class BooruClient {
     const ctx = createAdapterContext(adapter, server, settings);
     const request = adapter.buildPostRequest(ctx, postId);
     const snapshot = await this.deps.http.request(request, {
-      rateKey: `server:${server.id}`,
+      rateKey: rateKeyFor(server),
       minIntervalMs: Math.max(settings.minRequestIntervalMs, adapter.capabilities.minRequestIntervalMs),
     });
     return adapter.parsePostResponse(snapshot, postId, ctx);
@@ -127,7 +141,7 @@ export class BooruClient {
     const ctx = createAdapterContext(adapter, server, settings);
     const request = adapter.buildPostRequest(ctx, postId);
     const snapshot = await this.deps.http.request(request, {
-      rateKey: `server:${server.id}`,
+      rateKey: rateKeyFor(server),
       minIntervalMs: Math.max(settings.minRequestIntervalMs, adapter.capabilities.minRequestIntervalMs),
     });
     const failure = adapter.classifyFailure?.(snapshot) ?? null;

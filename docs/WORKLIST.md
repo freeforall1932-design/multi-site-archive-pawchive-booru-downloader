@@ -41,7 +41,7 @@ collector (`0.2.x`).
 | Popup + content-script download button | ✅ | `src/popup/popup.ts`, `src/content/post-button.ts` |
 | Diagnostics + credential-free traces | ✅ | `src/ui/diagnostics-view.ts`, `src/core/router.ts` |
 | Offline preview harness + mock booru | ✅ | `dev/preview/`, `src/preview/`, `scripts/preview-server.mjs` |
-| Tests for adapters and shared logic | ✅ | `tests/` — 558 tests across 28 files, all passing (incl. the e621 2026 format, the failure-word rules, Pawchive file hosts, queue persistence, focus retention and panel logic) |
+| Tests for adapters and shared logic | ✅ | `tests/` — 568 tests across 29 files, all passing (incl. the e621 2026 format, the failure-word rules, Pawchive file hosts, queue persistence, focus retention and panel logic) |
 | Docs | ✅ | `README.md`, `docs/{SIDEPANEL,ARCHITECTURE,ADAPTER_CONTRACT,SECURITY,MANUAL_TESTS,WORKLIST}.md`, `userscripts/README.md` |
 
 ### Fixed in the 2026-12 review pass
@@ -76,16 +76,29 @@ collector (`0.2.x`).
 | Comma-syntax sites (Philomena family, Hydrus) keep commas and multi-word tags in the composed query; a link line like `Pack 1: https://…` is read instead of dropped; `Wolf - Part 2` keeps its dashes | `src/core/search.ts`, `src/core/links.ts`, `tests/core/phase-a-regressions.test.ts` |
 | `Retry-After` is capped at five minutes; adapter versions bumped to 0.2.0; the dead `importLinks` helper is gone; CI runs typecheck → tests → build → smoke on every push and PR | `src/shared/http.ts`, `src/adapters/*.ts`, `src/panel/panel.ts`, `.github/workflows/ci.yml` |
 
-Still open (deliberately): per-site golden fixtures recorded from the live APIs,
-and the phase-B research items (e621 `mode=extended` tag categories, what the
-Pawchive search API really accepts, scoping the User-Agent DNR rule to the
-extension, and the open PR #5).
+### Applied from the phase-B research (see `docs/RESEARCH_2026-12.md`)
+
+| Fix | Where |
+| --- | --- |
+| e621 single-post requests ask for `mode=extended`, so a fetched post keeps its artist/character/copyright categories (the 2026 API only groups tags when asked; `contributor` and `lore` are new categories and are deliberately not treated as artists) | `src/adapters/e621.ts`, `tests/adapters/research-2026-12.test.ts` |
+| Pawchive: `tag:` queries go out as `q=`, and a term shorter than three characters is refused instead of silently returning every recent post (`?tag=` is ignored, `?q=ab` is ignored - both measured on the live API) | `src/adapters/kemono.ts`, `tests/adapters/research-2026-12.test.ts` |
+| The User-Agent DNR rule carries `initiatorDomains: [chrome.runtime.id]`, so it no longer rewrites the header of the site's own XHRs or other extensions' requests | `src/core/userAgent.ts`, `tests/adapters/research-2026-12.test.ts` |
+| One rate-limit bucket per host instead of per profile, so two profiles for the same site share the site's request budget | `src/core/client.ts`, `tests/adapters/research-2026-12.test.ts` |
+
+Closed-out research questions: e621 `mode=extended` (works, categories kept),
+Pawchive search semantics (measured), Gelbooru `pid=0` / Danbooru `page=1` page
+numbering (re-confirmed live), PR #5 (recommendation: close as superseded - it
+predates the November e621 API change and contains none of the review fixes).
+
+Still open (needs a decision): `LICENSE`, what to do with `reference/`, the vitest
+major upgrade for the dev advisories, `chrome.alarms` for auto-resume rescans, and
+a real-browser confirmation that the scoped User-Agent rule still applies.
 
 ### Verification snapshot
 
 ```
 npm run typecheck   → clean (src + tests, strict TS, noUncheckedIndexedAccess)
-npm test            → 558 passed (28 files)
+npm test            → 568 passed (29 files)
 npm run build       → dist/ with manifest, 4 icons, build-info.json
 npm run smoke       → 92/92 checks against the built dist/ bundle (including
                       "content script parses as a classic script") (incl. booting
