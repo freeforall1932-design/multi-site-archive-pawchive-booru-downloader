@@ -105,7 +105,7 @@ condition, not Chrome's matching. Add this to the release checklist (see
   which is why the adapter warns instead of failing on longer anonymous queries.
 - **safebooru.org** (dapi) remains zero-based, as confirmed earlier.
 
-## 5. PR #5 — close it
+## 5. PR #5 — triage (merged 2026-12-24, code superseded)
 
 `gh pr view 5` (2026-12-22): OPEN, 95 files, **+6557 / −2096**, branch
 `arena/1778e6b9-multi-site-archive-pawchive-bo`, last touched 2026-11-10,
@@ -159,10 +159,16 @@ Doing it properly needs three things together, so it belongs in its own change:
    a binary path in `HttpClient` (it currently reads text only) plus lazy image
    loading in the panel.
 
-**Recommendation:** merge PR #5 for its record, but treat its code as superseded;
-track the three-step Hydrus fix as the next change (it is the only security item
-left in this area), and re-open the dedicated-Pawchive-adapter question only if
-that API keeps diverging.
+**Outcome (2026-12-24):** PR #5 was merged into `main` as instructed, and this
+branch then merged that `main` with this tree authoritative for every file both
+sides had. The merge therefore contributes PR #5's *record* plus one useful
+document (`docs/FURRY34_INVESTIGATION.md`, which records why Furry34 downloads are
+deliberately not claimed); its four source files were dropped as superseded, and
+with them the fifteen tests that depended on them.
+
+The three-step Hydrus fix is the next change in this area (the only security item
+left). Re-open the dedicated-Pawchive-adapter question only if that API keeps
+diverging.
 
 ## 6. Decisions left open
 

@@ -100,6 +100,11 @@ Still open (needs a decision): `LICENSE`, what to do with `reference/`,
 `chrome.alarms` for auto-resume rescans, and a real-browser confirmation that the
 scoped User-Agent rule still applies.
 
+PR #5 (the older `arena/1778e6b9-…` branch) is merged into `main` and superseded
+by this work: its duplicate Pawchive adapter, request-policy module, ordered-update
+helper and post-image component were dropped, and its `FURRY34_INVESTIGATION.md`
+note was kept. See `docs/RESEARCH_2026-12.md` §5 for the file-by-file verdict.
+
 Known gap with a scoped plan (from the PR #5 harvest, see
 `docs/RESEARCH_2026-12.md`): Hydrus still carries its access key in the query
 string of file/thumbnail URLs, which puts it in the browser's download history and
