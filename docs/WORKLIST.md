@@ -90,9 +90,15 @@ Pawchive search semantics (measured), Gelbooru `pid=0` / Danbooru `page=1` page
 numbering (re-confirmed live), PR #5 (recommendation: close as superseded - it
 predates the November e621 API change and contains none of the review fixes).
 
-Still open (needs a decision): `LICENSE`, what to do with `reference/`, the vitest
-major upgrade for the dev advisories, `chrome.alarms` for auto-resume rescans, and
-a real-browser confirmation that the scoped User-Agent rule still applies.
+### Applied from the phase-C list (no decision needed)
+
+| Change | Why |
+| --- | --- |
+| Vitest 5 (+ Vite 8) and `npm audit` clean | the dev tree carried 7 advisories (3 critical, in `tinypool`); the suite is unchanged and green (`568 passed`, 29 files) |
+
+Still open (needs a decision): `LICENSE`, what to do with `reference/`,
+`chrome.alarms` for auto-resume rescans, and a real-browser confirmation that the
+scoped User-Agent rule still applies.
 
 ### Verification snapshot
 
