@@ -97,6 +97,17 @@ export function renderTemplate(template: string, tokens: TemplateTokens): string
   return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (_match, token: string) => tokens[token] ?? '');
 }
 
+/**
+ * The last segment of a stored path (`mirrors/mega/xyz.zip` -> `xyz.zip`).
+ *
+ * Stored link filenames are whole mirror paths; re-downloading must reuse the
+ * bare name, or every retry would nest the previous folder inside the new file.
+ */
+export function fileNameOnly(path: string): string {
+  const parts = path.split('/').filter(Boolean);
+  return parts[parts.length - 1] ?? path;
+}
+
 /** Does the rendered filename already end with the post's extension? */
 function hasExtension(filename: string, ext: string): boolean {
   return new RegExp(`\\.${ext.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i').test(filename);
@@ -118,7 +129,10 @@ export function buildDownloadPath(input: NamingInput, now = new Date()): Downloa
   const renderedLength = renderedName.length;
   if (renderedLength > MAX_FILENAME_LENGTH) {
     const keep = MAX_FILENAME_LENGTH - (ext ? ext.length + 1 : 0);
-    filename = `${filename.slice(0, Math.max(1, keep)).trim()}.${ext}`;
+    const truncated = filename.slice(0, Math.max(1, keep)).trim();
+    // Only append the extension if the truncated name does not already carry it,
+    // otherwise the file landed on disk as `name.jpg.jpg`.
+    filename = ext && !hasExtension(truncated, ext) ? `${truncated}.${ext}` : truncated;
   }
   if (renderedLength > filename.length || renderedName !== filename.replace(new RegExp(`\\.${ext}$`), '')) {
     warnings.push('Filename was shortened (illegal characters or length) to keep the download path portable.');

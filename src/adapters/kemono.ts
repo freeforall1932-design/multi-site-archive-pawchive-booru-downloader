@@ -3,85 +3,82 @@ import { BooruError } from '../shared/errors.js';
 import type { HttpResponseSnapshot, HttpRequestSpec } from '../shared/http.js';
 import type { BooruPost, Rating, RouteMatch, SearchResult, SearchSpec, SiteType } from '../shared/types.js';
 import { asRecord, classifyStatus, pickString, readJson, shapeError } from './base.js';
-import { hostMatchesPattern, safeUrl, unique } from '../shared/util.js';
+import { hostMatchesPattern, unique } from '../shared/util.js';
 
-export const PAWCHIVE_VERSION = '0.2.0';
-const PAWCHIVE_USER_AGENT = `BooruServerManager/${PAWCHIVE_VERSION} (+https://github.com/freeforall1932-design/multi-site-archive-pawchive-booru-downloader)`;
-/** Pawchive's API pages by 50 posts. */
-export const PAWCHIVE_PAGE_SIZE = 50;
+export const KEMONO_VERSION = '0.2.0';
+/** Kemono's API always pages by 50. */
+export const KEMONO_PAGE_SIZE = 50;
 
 const SITE_RATING_TOKENS: readonly string[] = [];
 const IMAGE_EXTS = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'bmp'];
 const VIDEO_EXTS = ['mp4', 'webm', 'mov', 'mkv', 'm4v'];
-const PAWCHIVE_DOMAINS = ['pawchive.pw', 'pawchive.st'];
 
-interface PawchiveOptions {
+export interface KemonoOptions {
   siteType: SiteType;
   displayName: string;
   baseUrl: string;
   label: string;
   hostPatterns: string[];
   notes?: string[];
-  fileHost: (baseUrl: string, node: number | null) => string;
-  thumbnailHost: (baseUrl: string) => string;
+  /**
+   * Where `/data/<path>` files are served. Kemono serves them from the site
+   * host (which redirects to a CDN node); Pawchive names the node per file
+   * (`node: 2` → `https://n2.pawchive.pw`). Receives the file's own `server`
+   * URL when the API names one, and its numeric node otherwise.
+   */
+  fileHost?: (baseUrl: string, node: number | null, serverUrl: string | null) => string;
+  /** Where `/thumbnail/data/<path>` previews are served (defaults to the site host). */
+  thumbnailHost?: (baseUrl: string) => string;
+  /**
+   * What the site's `/posts` search really accepts.
+   *
+   * Measured on pawchive.pw (2026-12): `?tag=` is ignored (the whole recent feed
+   * comes back), `?q=` filters by title/body but is ignored below 3 characters,
+   * and `?service=` does not narrow the feed. So a `tag:` query must be sent as
+   * `q=`, and a too-short query must be reported instead of silently returning
+   * every post on the site.
+   */
+  search?: { minQueryLength?: number; tagAsQuery?: boolean };
 }
 
-/** Only official Pawchive domains, including the site's former domain. */
-export function isPawchiveHost(hostname: string, includeSubdomains = false): boolean {
-  const host = hostname.toLowerCase();
-  return PAWCHIVE_DOMAINS.some((domain) => host === domain || (includeSubdomains && host.endsWith(`.${domain}`)));
-}
-
-/** A Pawchive profile must not be used as a generic archive-site adapter. */
-export function normalizePawchiveBaseUrl(raw: string): string {
-  const value = raw.trim();
-  const parsed = safeUrl(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `https://${value}`);
-  const host = parsed?.hostname.replace(/^www\./, '') ?? '';
-  if (!parsed || parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port || !isPawchiveHost(host)) {
-    throw new BooruError('Pawchive profiles require an official Pawchive HTTPS URL', {
-      kind: 'unsupported-site',
-      hint: 'Use https://pawchive.pw (or the previous pawchive.st domain). Booru profiles are configured separately.',
-    });
-  }
-  return `https://${host}`;
-}
-
-/** A row is addressed by service, creator, post and optionally file index. */
-export interface PawchivePostRef {
+/**
+ * Composite post ids. Kemono posts are addressed by service + creator + post,
+ * and one post carries many attachments, so a downloadable row is
+ * `service/creator/post/attachmentIndex`. Without the index the primary file
+ * (`post.file`) is meant.
+ */
+export interface KemonoPostRef {
   service: string;
   user: string;
   post: string;
   index: number | null;
 }
 
-export function parsePawchivePostId(postId: string): PawchivePostRef | null {
+export function parseKemonoPostId(postId: string): KemonoPostRef | null {
   const parts = postId.split('/').filter(Boolean);
   if (parts.length < 3 || parts.length > 4) return null;
   const [service, user, post, index] = parts;
-  if (!service || !user || !post || (index !== undefined && !/^\d+$/.test(index))) return null;
+  if (!service || !user || !post) return null;
+  if (index !== undefined && !/^\d+$/.test(index)) return null;
   return { service, user, post, index: index === undefined ? null : Number(index) };
 }
 
-export function formatPawchivePostId(ref: PawchivePostRef): string {
+export function formatKemonoPostId(ref: KemonoPostRef): string {
   return `${ref.service}/${ref.user}/${ref.post}${ref.index === null ? '' : `/${ref.index}`}`;
 }
 
-/** A creator URL or service/id, a `tag:name`, or a title query. */
-export function parsePawchiveQuery(raw: string | undefined): { kind: 'creator'; service: string; user: string } | { kind: 'tag'; tag: string } | { kind: 'text'; q: string } {
+/**
+ * What the user may type in the tag box:
+ *   - `service/creatorId` (or a pasted creator URL)  → that creator's posts
+ *   - `tag:foo`                                       → posts tagged foo
+ *   - anything else                                   → full-text title search (`q`)
+ */
+export function parseKemonoQuery(raw: string | undefined): { kind: 'creator'; service: string; user: string } | { kind: 'tag'; tag: string } | { kind: 'text'; q: string } {
   const text = (raw ?? '').trim();
-  let path = text;
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
-    const url = safeUrl(text);
-    const host = url?.hostname.replace(/^www\./, '') ?? '';
-    if (!url || url.protocol !== 'https:' || url.port || url.username || url.password || !isPawchiveHost(host)) {
-      throw new BooruError('Only Pawchive creator URLs are supported', { kind: 'unsupported-site', hint: 'Paste a Pawchive creator URL or use service/creatorId.' });
-    }
-    path = url.pathname;
-  }
-  const creatorUrl = /^\/?([a-z0-9_-]+)\/user\/([^/?#\s]+)/i.exec(path);
+  const creatorUrl = /(?:^|\/)([a-z0-9_-]+)\/user\/([^/?#\s]+)/i.exec(text);
   if (creatorUrl) return { kind: 'creator', service: creatorUrl[1]!.toLowerCase(), user: creatorUrl[2]! };
   const creatorShort = /^([a-z0-9_-]+)\/([^/\s]+)$/i.exec(text);
-  if (creatorShort) return { kind: 'creator', service: creatorShort[1]!.toLowerCase(), user: creatorShort[2]! };
+  if (creatorShort && !text.includes(' ')) return { kind: 'creator', service: creatorShort[1]!.toLowerCase(), user: creatorShort[2]! };
   const tag = /^tag:(.+)$/i.exec(text);
   if (tag) return { kind: 'tag', tag: tag[1]!.trim() };
   return { kind: 'text', q: text };
@@ -92,79 +89,81 @@ function classifyFailure(snapshot: HttpResponseSnapshot, displayName: string): A
 }
 
 function fileUrlFor(host: string, path: string, name: string | null): string {
-  const cleanPath = path.replace(/^\/+/, '').replace(/^data\//, '');
-  const url = new URL(`${host.replace(/\/+$/, '')}/data/${cleanPath}`);
+  const url = new URL(`${host.replace(/\/+$/, '')}/data${path.startsWith('/') ? path : `/${path}`}`);
   if (name) url.searchParams.set('f', name);
   return url.toString();
 }
 
-function thumbnailFor(host: string, path: string): string {
-  const cleanPath = path.replace(/^\/+/, '').replace(/^(?:thumbnail\/)?data\//, '');
-  return `${host.replace(/\/+$/, '')}/thumbnail/data/${cleanPath}`;
+function thumbnailFor(host: string, path: string, ext: string | null): string | null {
+  if (!ext || !IMAGE_EXTS.includes(ext)) return null;
+  return `${host.replace(/\/+$/, '')}/thumbnail/data${path.startsWith('/') ? path : `/${path}`}`;
 }
 
-function extOf(name: string | null, path: string | null): string | null {
-  const source = name && /\.[a-z0-9]{1,5}$/i.test(name) ? name : path ?? '';
-  const match = /\.([a-z0-9]{1,5})$/i.exec(source);
-  return match?.[1]?.toLowerCase() ?? null;
+function extOf(name: string | null, ...sources: Array<string | null>): string | null {
+  if (name && /\.[a-z0-9]{1,5}$/i.test(name)) {
+    const fromName = /\.([a-z0-9]{1,5})$/i.exec(name)?.[1]?.toLowerCase() ?? null;
+    if (fromName) return fromName;
+  }
+  for (const source of sources) {
+    if (!source) continue;
+    const match = /\.([a-z0-9]{1,5})$/i.exec(source.split('?')[0] ?? source);
+    if (match?.[1]) return match[1].toLowerCase();
+  }
+  return null;
 }
 
-interface PawchiveFile {
+interface KemonoFile {
   name: string | null;
+  /** Storage path (`/ab/cd/<hash>.<ext>`); null for deferred files. */
   path: string | null;
+  /** Storage node hint; null when the site does not expose one. */
   node: number | null;
-  previewOnly: boolean;
-  deferred: boolean;
+  /** The file's own absolute host, as Pawchive's `server` field reports it. */
+  server: string | null;
+  /** Time-limited URL the API hands out instead of a permanent one. */
   tempUrl: string | null;
-  tempExpires: string | null;
+  /** The site only holds a preview rendition of this file (Pawchive `preview_only`). */
+  previewOnly: boolean;
 }
 
-interface PawchiveHosts {
-  fileHost: (baseUrl: string, node: number | null) => string;
+/** Per-site URL resolution shared by listing and single-post parsing. */
+interface KemonoHosts {
+  fileHost: (baseUrl: string, node: number | null, serverUrl: string | null) => string;
   thumbnailHost: (baseUrl: string) => string;
 }
 
-const DEFAULT_HOSTS: PawchiveHosts = {
-  fileHost: (baseUrl) => `https://file.${new URL(baseUrl).hostname.replace(/^www\./, '')}`,
-  thumbnailHost: (baseUrl) => `https://img.${new URL(baseUrl).hostname.replace(/^www\./, '')}`,
-};
+const DEFAULT_HOSTS: KemonoHosts = { fileHost: (baseUrl) => baseUrl, thumbnailHost: (baseUrl) => baseUrl };
 
-/** Keep unavailable entries in the index so listing and post lookup agree. */
-function collectFiles(post: Record<string, unknown>, extraAttachments: unknown[] = []): PawchiveFile[] {
-  const seen = new Map<string, number>();
-  const out: PawchiveFile[] = [];
+/**
+ * Primary file first, then attachments.
+ *
+ * Dedupe by storage path, falling back to `server|name` because a deferred file
+ * carries no path at all. A file object with neither a path nor a temporary URL
+ * (`file: {}` is common on Pawchive) is not a file and is skipped.
+ */
+function collectFiles(post: Record<string, unknown>, extraAttachments: unknown[] = []): KemonoFile[] {
+  const seen = new Set<string>();
+  const out: KemonoFile[] = [];
   const push = (raw: unknown) => {
     const record = asRecord(raw);
     if (!record) return;
     const path = pickString(record, 'path');
-    const tempUrl = pickString(record, 'temp_url');
     const name = pickString(record, 'name');
-    if (!path && !tempUrl && !name) return;
+    const server = pickString(record, 'server');
+    const tempUrl = pickString(record, 'temp_url');
+    if (!path && !tempUrl) return;
+    const key = path ?? `${server ?? ''}|${name ?? ''}|${tempUrl ?? ''}`;
+    if (seen.has(key)) return;
+    seen.add(key);
     const nodeRaw = record.node;
-    const file: PawchiveFile = {
-      name, path, tempUrl,
+    out.push({
+      name,
+      path,
       node: typeof nodeRaw === 'number' && Number.isFinite(nodeRaw) ? nodeRaw : null,
+      server,
+      tempUrl,
       previewOnly: record.preview_only === true,
-      deferred: record.deferred === true,
-      tempExpires: pickString(record, 'temp_expires'),
-    };
-    const key = path ? `path:${path}` : tempUrl ? `url:${tempUrl}` : null;
-    const existing = key ? seen.get(key) : undefined;
-    if (existing !== undefined) {
-      const previous = out[existing]!;
-      const useIncomingTemp = !usableTempUrl(previous) && !!usableTempUrl(file);
-      out[existing] = {
-        ...previous,
-        name: previous.name ?? file.name,
-        tempUrl: useIncomingTemp ? file.tempUrl : previous.tempUrl ?? file.tempUrl,
-        tempExpires: useIncomingTemp || !previous.tempUrl ? file.tempExpires : previous.tempExpires,
-        previewOnly: previous.previewOnly || file.previewOnly,
-        deferred: previous.deferred && file.deferred,
-      };
-      return;
-    }
-    if (key) seen.set(key, out.length);
-    out.push(file);
+    });
   };
   push(post.file);
   for (const attachment of Array.isArray(post.attachments) ? post.attachments : []) push(attachment);
@@ -172,50 +171,37 @@ function collectFiles(post: Record<string, unknown>, extraAttachments: unknown[]
   return out;
 }
 
-/** Signed URLs are bearer links: accept only HTTPS on Pawchive, never mutate their query. */
-function usableTempUrl(file: PawchiveFile): string | null {
-  if (!file.tempUrl) return null;
-  const url = safeUrl(file.tempUrl);
-  if (!url || url.protocol !== 'https:' || url.username || url.password || url.port || !isPawchiveHost(url.hostname, true)) return null;
-  if (file.tempExpires) {
-    // Pawchive may omit a timezone; interpret those timestamps as UTC.
-    const timestamp = /(?:z|[+-]\d\d:?\d\d)$/i.test(file.tempExpires) ? file.tempExpires : `${file.tempExpires}Z`;
-    const expires = Date.parse(timestamp);
-    if (Number.isFinite(expires) && expires <= Date.now()) return null;
-  }
-  return file.tempUrl;
-}
-
-function buildPost(post: Record<string, unknown>, file: PawchiveFile, index: number, ctx: AdapterContext, hosts: PawchiveHosts): BooruPost | null {
-  if (file.deferred) return null;
-  const signed = usableTempUrl(file);
-  if (!signed && !file.path) return null;
+function buildPost(post: Record<string, unknown>, file: KemonoFile, index: number, ctx: AdapterContext, hosts: KemonoHosts = DEFAULT_HOSTS): BooruPost {
   const service = pickString(post, 'service') ?? 'unknown';
   const user = pickString(post, 'user') ?? '';
   const postId = pickString(post, 'id') ?? '';
-  const originalExt = extOf(file.name, file.path ?? safeUrl(signed ?? '')?.pathname ?? null);
+  const ext = extOf(file.name, file.path, file.tempUrl);
   const tagsRaw = post.tags;
   const tags = Array.isArray(tagsRaw)
     ? unique(tagsRaw.filter((tag): tag is string => typeof tag === 'string' && !!tag.trim()))
     : typeof tagsRaw === 'string'
       ? unique(tagsRaw.replace(/^\{|\}$/g, '').split(',').map((tag) => tag.trim()).filter(Boolean))
       : [];
-  const thumbnail = file.path ? thumbnailFor(hosts.thumbnailHost(ctx.baseUrl), file.path) : null;
-  // Never expose a known preview as a downloadable original, even if a signed
-  // URL is present. Keep a row so the user can see that the original is missing.
-  const degraded = file.previewOnly || post.has_full === false;
-  const fileUrl = degraded ? '' : signed ?? fileUrlFor(hosts.fileHost(ctx.baseUrl, file.node), file.path!, file.name);
-  const ext = originalExt;
-  const hash = file.path ? /\/([a-f0-9]{64})\.[a-z0-9]+$/i.exec(file.path)?.[1] ?? null : null;
-  const title = pickString(post, 'title');
+  // Pawchive names the storage node per file (`server: "https://n2.pawchive.pw"`).
+  // Asking the wrong node is refused, so use the file's own host whenever the API
+  // provides one, then the numeric node, then the shared fallback.
+  const fileHost = hosts.fileHost(ctx.baseUrl, file.node, file.server);
+  // A preview-only file has no downloadable original: the API hands out a
+  // time-limited `temp_url` that is the only copy the site will serve.
+  const fileUrl = file.previewOnly && file.tempUrl
+    ? file.tempUrl
+    : file.path
+      ? fileUrlFor(fileHost, file.path, file.name)
+      : (file.tempUrl ?? '');
+  // Storage paths are `/ab/cd/<sha256>.<ext>`; keep the hash where the UI shows md5 (labelled as such in notes).
+  const hash = file.path ? (/\/([a-f0-9]{64})\.[a-z0-9]+$/i.exec(file.path)?.[1] ?? null) : null;
   return {
     serverId: ctx.server.id,
     siteType: ctx.server.siteType,
-    id: formatPawchivePostId({ service, user, post: postId, index }),
+    id: formatKemonoPostId({ service, user, post: postId, index }),
     postUrl: `${ctx.baseUrl}/${service}/user/${user}/post/${postId}`,
     fileUrl,
-    // Never make an <img> request for a full archive, video, or signed file.
-    previewUrl: thumbnail && (degraded || (originalExt && IMAGE_EXTS.includes(originalExt))) ? thumbnail : '',
+    previewUrl: (file.path ? thumbnailFor(hosts.thumbnailHost(ctx.baseUrl), file.path, ext) : null) ?? fileUrl,
     sampleUrl: null,
     width: null,
     height: null,
@@ -235,51 +221,15 @@ function buildPost(post: Record<string, unknown>, file: PawchiveFile, index: num
     isAnimated: !!ext && (ext === 'gif' || VIDEO_EXTS.includes(ext)),
     parentId: postId,
     hasChildren: false,
-    description: degraded || file.previewOnly ? `${title ?? ''} [preview only]`.trim() : title,
-    fileAvailability: degraded || file.previewOnly ? 'preview' : signed ? 'temporary' : 'full',
+    description: file.previewOnly ? `${pickString(post, 'title') ?? ''} [preview only]`.trim() : pickString(post, 'title'),
   };
 }
 
-/** Expand attachment slots from either the classic or wrapped single-post API. */
-export function inspectPawchivePost(raw: unknown, ctx: AdapterContext, hosts: PawchiveHosts = DEFAULT_HOSTS): { posts: BooruPost[]; unavailable: number } {
-  const record = asRecord(raw);
-  const wrapped = record && asRecord(record.post);
-  const post = wrapped ?? record;
-  if (!post) return { posts: [], unavailable: 0 };
-  const extra = wrapped && Array.isArray(record?.attachments) ? record.attachments : [];
-  const files = collectFiles(post, extra);
-  const posts: BooruPost[] = [];
-  for (const [index, file] of files.entries()) {
-    const normalized = buildPost(post, file, index, ctx, hosts);
-    if (normalized) posts.push(normalized);
-  }
-  return { posts, unavailable: files.length - posts.length };
-}
-
-/** Expand visible files while keeping their original stable indices. */
-export function expandPawchivePost(raw: unknown, ctx: AdapterContext, hosts: PawchiveHosts = DEFAULT_HOSTS): BooruPost[] {
-  return inspectPawchivePost(raw, ctx, hosts).posts;
-}
-
-/** References include text-only/deferred posts, which can still contain mirror links. */
-function sourcePostRef(raw: unknown, ctx: AdapterContext): Array<{ id: string; label: string; postUrl: string }> {
-  const record = asRecord(raw);
-  const post = (record && asRecord(record.post)) ?? record;
-  const service = pickString(post, 'service');
-  const user = pickString(post, 'user');
-  const postId = pickString(post, 'id');
-  if (!service || !user || !postId) return [];
-  const id = formatPawchivePostId({ service, user, post: postId, index: null });
-  return [{ id, label: pickString(post, 'title') ?? `#${id}`, postUrl: `${ctx.baseUrl}/${service}/user/${user}/post/${postId}` }];
-}
-
-function postList(raw: unknown): unknown[] | null {
-  if (Array.isArray(raw)) return raw;
-  const record = asRecord(raw);
-  for (const key of ['posts', 'data', 'results']) {
-    if (Array.isArray(record?.[key])) return record[key] as unknown[];
-  }
-  return null;
+/** Expand one Kemono post into one row per file (posts without files yield nothing). */
+export function expandKemonoPost(raw: unknown, ctx: AdapterContext, hosts: KemonoHosts = DEFAULT_HOSTS): BooruPost[] {
+  const post = asRecord(raw);
+  if (!post) return [];
+  return collectFiles(post).map((file, index) => buildPost(post, file, index, ctx, hosts));
 }
 
 function interpretEndpointProbe(snapshot: HttpResponseSnapshot, displayName: string): ProbeInterpretation {
@@ -292,18 +242,31 @@ function interpretEndpointProbe(snapshot: HttpResponseSnapshot, displayName: str
     const booruError = error as BooruError;
     return { ok: false, kind: booruError.kind, message: booruError.message, warnings: booruError.hint ? [booruError.hint] : [] };
   }
-  const list = postList(parsed);
+  const record = asRecord(parsed);
+  const list = Array.isArray(parsed) ? parsed : record && Array.isArray(record.posts) ? record.posts : null;
   if (!list) {
     return { ok: false, kind: 'endpoint-mismatch', message: `${displayName} answered with JSON, but not a posts listing`, warnings: ['Expected `{"count": N, "posts": […]}` at /api/v1/posts.'] };
   }
   return { ok: true, kind: 'ok', message: `Endpoint OK - /api/v1/posts responded with ${list.length} post(s)` };
 }
 
-/** Pawchive's public creator archive API, independent of the booru adapters. */
-function createPawchiveAdapter(options: PawchiveOptions): BooruAdapter {
+/**
+ * Kemono / Coomer adapter (https://kemono.cr, https://coomer.st).
+ *
+ * Not a tag booru: content is organised by *service* (patreon, fanbox, …) and
+ * *creator*. The adapter maps every attachment to one downloadable row.
+ *
+ * - Listing: `/api/v1/posts?q=…&o=offset` (site-wide text search, 50 per page),
+ *   `/api/v1/posts?tag=…`, or `/api/v1/{service}/user/{id}/posts?o=offset`.
+ * - Single post: `/api/v1/{service}/user/{id}/post/{postId}`.
+ * - Files: `/data/{path}?f={name}` on the site host (redirects to a CDN node).
+ * - No authentication and no ratings. The API is undocumented and has changed
+ *   before; validation confirms the current shape before anything is queued.
+ */
+export function createKemonoAdapter(options: KemonoOptions): BooruAdapter {
   const displayName = options.displayName;
   const matchesHost = (host: string): boolean => options.hostPatterns.some((pattern) => hostMatchesPattern(host, pattern));
-  const hosts: PawchiveHosts = {
+  const hosts: KemonoHosts = {
     fileHost: options.fileHost ?? DEFAULT_HOSTS.fileHost,
     thumbnailHost: options.thumbnailHost ?? DEFAULT_HOSTS.thumbnailHost,
   };
@@ -323,7 +286,7 @@ function createPawchiveAdapter(options: PawchiveOptions): BooruAdapter {
       requiresUserAgent: false,
       authStyle: 'query',
       supportsBasicAuthHeader: false,
-      maxPostsPerRequest: PAWCHIVE_PAGE_SIZE,
+      maxPostsPerRequest: KEMONO_PAGE_SIZE,
       maxPage: null,
       minRequestIntervalMs: 1500,
       supportsPostLookup: true,
@@ -343,11 +306,11 @@ function createPawchiveAdapter(options: PawchiveOptions): BooruAdapter {
       baseUrl: options.baseUrl,
       label: options.label,
       ratings: ['general', 'safe', 'sensitive', 'questionable', 'explicit'],
-      userAgentHint: PAWCHIVE_USER_AGENT,
+      userAgentHint: `BooruServerManager/${KEMONO_VERSION}`,
     },
 
     normalizeBaseUrl(raw: string): string {
-      return normalizePawchiveBaseUrl(raw);
+      return raw.trim().replace(/\/+$/, '').replace(/\/(api\/v1.*|posts|artists|[a-z0-9_-]+\/user\/.*)$/i, '');
     },
 
     matchesHost,
@@ -359,14 +322,14 @@ function createPawchiveAdapter(options: PawchiveOptions): BooruAdapter {
       } catch {
         return null;
       }
-      if (parsed.protocol !== 'https:' || parsed.port || !matchesHost(parsed.host)) return null;
+      if (!matchesHost(parsed.host)) return null;
       const segments = parsed.pathname.split('/').filter(Boolean);
       const canonicalUrl = `${parsed.origin}${parsed.pathname}`;
       if (segments[1] === 'user' && segments[2] && segments[3] === 'post' && segments[4]) {
         return {
           siteType: options.siteType,
           kind: 'post',
-          postId: formatPawchivePostId({ service: segments[0]!, user: segments[2], post: segments[4], index: null }),
+          postId: formatKemonoPostId({ service: segments[0]!, user: segments[2], post: segments[4], index: null }),
           tags: null,
           page: null,
           canonicalUrl,
@@ -379,7 +342,7 @@ function createPawchiveAdapter(options: PawchiveOptions): BooruAdapter {
           kind: 'search',
           postId: null,
           tags: `${segments[0]}/${segments[2]}`,
-          page: offset && /^\d+$/.test(offset) ? Math.floor(Number(offset) / PAWCHIVE_PAGE_SIZE) + 1 : null,
+          page: offset && /^\d+$/.test(offset) ? Math.floor(Number(offset) / KEMONO_PAGE_SIZE) + 1 : null,
           canonicalUrl,
         };
       }
@@ -392,33 +355,48 @@ function createPawchiveAdapter(options: PawchiveOptions): BooruAdapter {
     },
 
     postUrl(baseUrl: string, postId: string): string {
-      const ref = parsePawchivePostId(postId);
+      const ref = parseKemonoPostId(postId);
       if (!ref) return `${baseUrl.replace(/\/+$/, '')}/posts`;
       return `${baseUrl.replace(/\/+$/, '')}/${ref.service}/user/${ref.user}/post/${ref.post}`;
     },
 
     buildSearchRequest(ctx, spec): HttpRequestSpec {
       const page = Math.max(spec.page ?? 1, 1);
-      const offset = (page - 1) * PAWCHIVE_PAGE_SIZE;
-      const query = parsePawchiveQuery(spec.tags);
+      const offset = (page - 1) * KEMONO_PAGE_SIZE;
+      const query = parseKemonoQuery(spec.tags);
       let url: URL;
       if (query.kind === 'creator') {
         url = new URL(`${ctx.baseUrl}/api/v1/${encodeURIComponent(query.service)}/user/${encodeURIComponent(query.user)}/posts`);
       } else {
         url = new URL(`${ctx.baseUrl}/api/v1/posts`);
-        if (query.kind === 'tag') url.searchParams.set('tag', query.tag);
-        else if (query.q) url.searchParams.set('q', query.q);
+        const minLength = options.search?.minQueryLength ?? 1;
+        const term = query.kind === 'tag' ? query.tag : query.q;
+        if (term && options.search?.tagAsQuery && term.trim().length < minLength) {
+          throw new BooruError(
+            `${displayName} ignores search terms shorter than ${minLength} characters, so this query would list every recent post`,
+            {
+              kind: 'incomplete-config',
+              hint: `Type at least ${minLength} characters, or open the creator (service/creatorId) instead.`,
+            },
+          );
+        }
+        if (query.kind === 'tag') {
+          if (options.search?.tagAsQuery) url.searchParams.set('q', query.tag);
+          else url.searchParams.set('tag', query.tag);
+        } else if (query.q) {
+          url.searchParams.set('q', query.q);
+        }
       }
       url.searchParams.set('o', String(offset));
       return { url: url.toString(), method: 'GET', headers: { Accept: 'application/json' }, tag: options.siteType, label: 'List posts' };
     },
 
     buildPostRequest(ctx, postId): HttpRequestSpec {
-      const ref = parsePawchivePostId(postId);
+      const ref = parseKemonoPostId(postId);
       if (!ref) {
         throw new BooruError(`"${postId}" is not a ${displayName} post id`, {
           kind: 'parse-failure',
-          hint: 'Pawchive ids look like service/creatorId/postId (optionally /attachmentIndex).',
+          hint: 'Kemono ids look like service/creatorId/postId (optionally /attachmentIndex).',
         });
       }
       return {
@@ -447,17 +425,16 @@ function createPawchiveAdapter(options: PawchiveOptions): BooruAdapter {
       if (failure) throw new BooruError(failure.message, { kind: failure.kind, status: snapshot.status, hint: failure.hint ?? null });
       const parsed = readJson<unknown>(snapshot, `${displayName} posts endpoint`);
       const record = Array.isArray(parsed) ? null : asRecord(parsed);
-      const list = postList(parsed);
-      if (!list) throw shapeError(`${displayName} posts endpoint`, 'expected a post array or an object with `posts`, `data` or `results`');
+      const list = Array.isArray(parsed) ? parsed : record && Array.isArray(record.posts) ? record.posts : null;
+      if (!list) throw shapeError(`${displayName} posts endpoint`, 'expected `{"posts": […]}` or a post array');
       const page = Math.max(spec.page ?? 1, 1);
       const count = record ? (typeof record.count === 'number' ? record.count : null) : null;
-      const offset = (page - 1) * PAWCHIVE_PAGE_SIZE;
+      const offset = (page - 1) * KEMONO_PAGE_SIZE;
       return {
-        posts: list.flatMap((raw) => expandPawchivePost(raw, ctx, hosts)),
-        sourcePosts: list.flatMap((raw) => sourcePostRef(raw, ctx)),
+        posts: list.flatMap((raw) => expandKemonoPost(raw, ctx, hosts)),
         page,
-        limit: PAWCHIVE_PAGE_SIZE,
-        hasMore: count !== null ? offset + list.length < count : list.length >= PAWCHIVE_PAGE_SIZE,
+        limit: KEMONO_PAGE_SIZE,
+        hasMore: count !== null ? offset + list.length < count : list.length >= KEMONO_PAGE_SIZE,
         totalCount: count,
         appliedTags: (spec.tags ?? '').trim(),
         requestUrl: snapshot.redactedUrl,
@@ -469,7 +446,7 @@ function createPawchiveAdapter(options: PawchiveOptions): BooruAdapter {
     parsePostResponse(snapshot, postId, ctx): BooruPost {
       const failure = classifyFailure(snapshot, displayName);
       if (failure) throw new BooruError(failure.message, { kind: failure.kind, status: snapshot.status, hint: failure.hint ?? null });
-      const ref = parsePawchivePostId(postId);
+      const ref = parseKemonoPostId(postId);
       const parsed = readJson<unknown>(snapshot, `${displayName} post ${postId}`);
       const record = asRecord(parsed);
       // New API: `{post: {...}, attachments: [...], previews: [...]}`; old API: the post itself.
@@ -486,19 +463,11 @@ function createPawchiveAdapter(options: PawchiveOptions): BooruAdapter {
           hint: files.length ? `The post has ${files.length} file(s).` : 'The post has no downloadable attachments.',
         });
       }
-      const normalized = buildPost(post, file, index, ctx, hosts);
-      if (!normalized) {
-        throw new BooruError(`Pawchive file #${index} is not available yet`, {
-          kind: 'parse-failure',
-          status: snapshot.status,
-          hint: 'This file is deferred, has no usable temporary link or has not been imported. Try again later.',
-        });
-      }
-      return normalized;
+      return buildPost(post, file, index, ctx, hosts);
     },
 
     normalizePost(raw, ctx): BooruPost {
-      const first = expandPawchivePost(raw, ctx, hosts)[0];
+      const first = expandKemonoPost(raw, ctx, hosts)[0];
       if (!first) throw shapeError(`${displayName} post`, 'post has no files');
       return first;
     },
@@ -526,31 +495,64 @@ function createPawchiveAdapter(options: PawchiveOptions): BooruAdapter {
           required: false,
           requiredForAuth: false,
           secret: false,
-          placeholder: PAWCHIVE_USER_AGENT,
+          placeholder: `BooruServerManager/${KEMONO_VERSION}`,
           help: `${displayName} needs no login. Nothing else to configure.`,
         },
       ];
     },
 
     suggestUserAgent(): string {
-      return PAWCHIVE_USER_AGENT;
+      return `BooruServerManager/${KEMONO_VERSION}`;
     },
   };
 
   return adapter;
 }
 
-export const pawchiveAdapter: BooruAdapter = createPawchiveAdapter({
+export const kemonoAdapter: BooruAdapter = createKemonoAdapter({
+  siteType: 'kemono',
+  displayName: 'Kemono',
+  baseUrl: 'https://kemono.cr',
+  label: 'Kemono',
+  hostPatterns: ['kemono.cr', 'www.kemono.cr', 'kemono.su', 'www.kemono.su', 'kemono.party', 'www.kemono.party'],
+  notes: ['kemono.su / kemono.party are older domains of the same site.'],
+});
+
+export const coomerAdapter: BooruAdapter = createKemonoAdapter({
+  siteType: 'coomer',
+  displayName: 'Coomer',
+  baseUrl: 'https://coomer.st',
+  label: 'Coomer',
+  hostPatterns: ['coomer.st', 'www.coomer.st', 'coomer.su', 'www.coomer.su', 'coomer.party', 'www.coomer.party'],
+  notes: ['coomer.su / coomer.party are older domains of the same site.'],
+});
+
+/**
+ * Pawchive - the community's Kemono successor (launched 2026, moved from
+ * pawchive.st to pawchive.pw). Same API; files are served per storage node
+ * (`n<node>.pawchive.pw`) and thumbnails from `img.pawchive.pw`.
+ */
+export const pawchiveAdapter: BooruAdapter = createKemonoAdapter({
   siteType: 'pawchive',
+  // `?tag=` is ignored and `?q=` needs three characters (see KemonoOptions.search).
+  search: { minQueryLength: 3, tagAsQuery: true },
   displayName: 'Pawchive',
   baseUrl: 'https://pawchive.pw',
   label: 'Pawchive',
   hostPatterns: ['pawchive.pw', 'www.pawchive.pw', 'pawchive.st', 'www.pawchive.st'],
-  fileHost: DEFAULT_HOSTS.fileHost,
-  thumbnailHost: DEFAULT_HOSTS.thumbnailHost,
+  fileHost: (baseUrl, node, serverUrl) => {
+    // The API's own `server` field is authoritative (files are refused by any
+    // other node); the numeric node is the older shape, and posts without either
+    // keep the historical node-1 fallback.
+    if (serverUrl) return serverUrl.replace(/\/+$/, '');
+    const host = new URL(baseUrl).host.replace(/^www\./, '');
+    return `https://n${node ?? 1}.${host}`;
+  },
+  thumbnailHost: (baseUrl) => `https://img.${new URL(baseUrl).host.replace(/^www\./, '')}`,
   notes: [
-    'pawchive.st is the previous domain of the same site.',
-    'Signed originals are used when available; preview-only thumbnails are display-only and deferred files are skipped.',
-    'Some files need a logged-in website session and may be inaccessible to the extension.',
+    'Kemono-compatible API; pawchive.st is the previous domain of the same site.',
+    'Some files are marked preview-only or need a logged-in session on the website; those rows may download a preview rendition or fail with 403.',
   ],
 });
+
+export const KEMONO_ADAPTERS: BooruAdapter[] = [kemonoAdapter, coomerAdapter, pawchiveAdapter];

@@ -2,10 +2,10 @@
   "name": "booru-server-manager",
   "version": "0.2.0",
   "private": true,
-  "description": "A side-panel downloader for Pawchive and multiple booru and Hydrus server profiles.",
+  "description": "One browser extension, many saved booru servers: a side-panel server manager + downloader for e621, Danbooru and Gelbooru family sites.",
   "type": "module",
   "engines": {
-    "node": "^20.0.0 || ^22.0.0 || >=24.0.0"
+    "node": ">=20"
   },
   "scripts": {
     "build": "node scripts/build.mjs",
@@ -20,8 +20,9 @@
   "devDependencies": {
     "@types/chrome": "^0.0.287",
     "@types/node": "^22.10.2",
+    "jsdom": "^31.3.0",
     "typescript": "^5.7.2",
-    "vite": "^6.4.5",
-    "vitest": "^4.1.12"
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
   }
 }

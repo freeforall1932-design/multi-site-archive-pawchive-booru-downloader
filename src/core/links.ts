@@ -3,7 +3,7 @@
  * collected links is exported to / imported from a plain `.txt` file.
  *
  * This is the extension's answer to a userscript such as *Pawchive Link
- * Collector*: Pawchive posts can link
+ * Collector*: creator archives (Kemono, Coomer, Pawchive) put their real
  * downloads on Google Drive, Mega, MediaFire and friends, addressable only as
  * URLs inside the post body. Those URLs are not booru posts, so nothing in the
  * adapter contract can describe them - but they are still work the queue can do.
@@ -20,7 +20,6 @@
  * Links on the site's own host are always skipped - the extension already
  * downloads those as attachment rows.
  */
-import { isPawchiveHost } from '../adapters/pawchive.js';
 import type { MirrorLink, MirrorLinkFilter, MirrorLinkSection, ServerConfig } from '../shared/types.js';
 import { isRecord, safeUrl, uniqueBy } from '../shared/util.js';
 
@@ -29,7 +28,6 @@ export const MIRROR_PROVIDERS: ReadonlyArray<{ host: string; label: string }> = 
   { host: 'drive.google.com', label: 'Google Drive' },
   { host: 'docs.google.com', label: 'Google Docs' },
   { host: 'mega.nz', label: 'Mega' },
-  { host: 'mega.co.nz', label: 'Mega' },
   { host: 'drive.proton.me', label: 'Proton Drive' },
   { host: 'mediafire.com', label: 'MediaFire' },
   { host: 'dropbox.com', label: 'Dropbox' },
@@ -106,62 +104,20 @@ export function normalizeLinkUrl(raw: string, baseUrl?: string | null): string |
     const url = new URL(cleaned, baseUrl ?? undefined);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
     if (!url.hostname) return null;
-    // Fragments can carry decryption keys (Mega, Proton and others). They are
-    // part of the share link even though browsers do not send them in HTTP.
+    // Keep the fragment: on Mega and some Proton links the key lives there
+    // (`mega.nz/file/<id>#<key>`, legacy `#!<id>!<key>`), so dropping it made the
+    // collected link undownloadable and merged different files into one entry.
     return url.toString();
   } catch {
     return null;
   }
 }
 
-/** Match both modern and historical Mega share-link hosts. */
-function isMegaHost(host: string): boolean {
-  const name = host.toLowerCase();
-  return name === 'mega.nz' || name.endsWith('.mega.nz') || name === 'mega.co.nz' || name.endsWith('.mega.co.nz');
-}
-
-/**
- * Only a modern, single-file/folder Mega URL has an unambiguous old keyless
- * identity. Old `/#...` shares lost the ID as well as the key, and folder
- * sub-selections may have collapsed together, so neither can be auto-matched.
- */
-export function legacyMegaKeylessUrl(raw: string): string | null {
-  const url = safeUrl(raw);
-  if (!url || !isMegaHost(url.hostname) || !url.hash || url.hash.includes('/')) return null;
-  if (!/^\/(?:file|folder)\/[^/]+\/?$/i.test(url.pathname)) return null;
-  url.hash = '';
-  return url.toString();
-}
-
-/**
- * Known share pages do not return raw files through a plain browser download.
- * Keep them for opening/exporting, but don't save HTML as a successful file.
- * Other hosts may also show interstitials, which cannot be detected here.
- */
-export function manualMirrorProvider(raw: string): string | null {
-  const url = safeUrl(raw);
-  if (!url) return null;
-  const host = url.hostname.toLowerCase();
-  const path = url.pathname.toLowerCase();
-  if (isMegaHost(host)) return 'Mega';
-  if (host === 'drive.google.com' || host === 'docs.google.com') return 'Google Drive';
-  if (host === 'drive.proton.me' || host === 'protondrive.com') return 'Proton Drive';
-  if ((host === 'mediafire.com' || host === 'www.mediafire.com') && /^\/(?:file|folder)\//.test(path)) return 'MediaFire';
-  if ((host === 'gofile.io' || host === 'www.gofile.io') && /^\/(?:d|folder)\//.test(path)) return 'GoFile';
-  if ((host === 'pixeldrain.com' || host === 'www.pixeldrain.com') && /^\/(?:u|l)\//.test(path)) return 'Pixeldrain';
-  if ((host === 'dropbox.com' || host === 'www.dropbox.com') && /^\/(?:s|scl|sh)\//.test(path)) return 'Dropbox';
-  return null;
-}
-
 /** Hosts that belong to the profile itself (site host plus its subdomains). */
 export function ownHostsOf(server: Pick<ServerConfig, 'baseUrl'> | null | undefined): string[] {
   if (!server) return [];
   const url = safeUrl(server.baseUrl);
-  if (!url) return [];
-  // Both official domains and their CDNs are Pawchive's own storage, even
-  // when a post mentions the other domain from the selected profile.
-  if (isPawchiveHost(url.hostname, true)) return ['pawchive.pw', 'pawchive.st'];
-  return [url.hostname.toLowerCase()];
+  return url ? [url.hostname.toLowerCase()] : [];
 }
 
 export function isOwnHost(host: string, ownHosts: readonly string[]): boolean {
@@ -270,7 +226,7 @@ export function extractUrlsFromText(text: string): string[] {
  * Walk an API payload and collect every URL in it.
  *
  * Site-agnostic on purpose: the adapter contract stays untouched, and the same
- * scan works for a Pawchive `content` field, an e621 `source`, or any field a fork
+ * scan works for a Kemono `content` field, an e621 `source`, or any field a fork
  * adds later. Deep payloads are bounded so a pathological response cannot hang
  * the worker.
  */
@@ -498,6 +454,7 @@ export interface ParsedLinkExport {
 export function parseLinkExport(text: string): ParsedLinkExport {
   const links: string[] = [];
   const contexts = new Map<string, LinkContext>();
+  const urlsSeen = new Set<string>();
   let current: LinkContext = {};
   let sections = 0;
 
@@ -526,21 +483,39 @@ export function parseLinkExport(text: string): ParsedLinkExport {
       continue;
     }
 
-    const url = normalizeLinkUrl(line.replace(/^[-*•+]\s*/, '').trim());
-    if (!url) continue;
-    links.push(url);
-    contexts.set(url, { ...current });
+    const cleaned = line.replace(/^[-*•+]\s*/, '').trim();
+    // A line may describe the file before it names it (`Pack 1: https://…`,
+    // `Part 2 - https://…`). Reading only lines that *start* with a URL dropped
+    // exactly those entries from a hand-written or re-exported list.
+    const direct = normalizeLinkUrl(cleaned);
+    if (direct) {
+      links.push(direct);
+      contexts.set(direct, { ...current });
+      continue;
+    }
+    for (const found of extractUrlsFromText(cleaned)) {
+      if (urlsSeen.has(found)) continue;
+      urlsSeen.add(found);
+      links.push(found);
+      contexts.set(found, { ...current });
+    }
   }
 
   return { links: uniqueBy(links, (url) => url), contexts, sections };
 }
 
-/** `Some title — https://…` → `['Some title', 'https://…']`. */
+/**
+ * `Some title — https://…` → `['Some title', 'https://…']`.
+ *
+ * The URL is located and everything before it is the title: splitting on a dash
+ * cut titles like `Wolf - Part 2` down to `Wolf`.
+ */
 function splitTitleAndUrl(value: string): [string, string | null] {
-  const parts = value.split(/\s+[—–-]\s+/);
-  const title = (parts[0] ?? value).trim();
-  const url = normalizeLinkUrl(parts[1]?.trim() ?? '');
-  return [title || url || 'section', url];
+  const url = normalizeLinkUrl(value) ?? extractUrlsFromText(value)[0] ?? null;
+  if (!url) return [value.trim() || 'section', null];
+  const at = value.indexOf(url);
+  const rawTitle = (at > 0 ? value.slice(0, at) : '').replace(/[\s—–-]+$/, '').trim();
+  return [rawTitle || url, url];
 }
 
 /** Human label for a link row: the post title, else the provider, else the host. */

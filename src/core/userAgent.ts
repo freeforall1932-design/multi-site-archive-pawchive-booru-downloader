@@ -1,6 +1,5 @@
 import type { ExtensionSettings, ServerConfig } from '../shared/types.js';
 import { effectiveUserAgent, getAdapter } from './registry.js';
-import { isUsableServer } from './servers.js';
 import { hostOf } from '../shared/util.js';
 
 export interface UserAgentSyncResult {
@@ -11,6 +10,32 @@ export interface UserAgentSyncResult {
 }
 
 const RULE_ID_BASE = 10_000;
+
+/**
+ * The extension's own initiator "domain" for declarativeNetRequest.
+ *
+ * `requestDomains` alone rewrote the User-Agent of every XHR to a saved booru -
+ * including the site's own page scripts and other extensions - so a browsing
+ * session spoke with this extension's identity header. `initiatorDomains` with
+ * the extension id scopes the rule to requests the extension makes itself
+ * (Chrome 101+; an extension's own requests carry its id as the initiator).
+ */
+export function extensionInitiatorDomain(): string | null {
+  const id = globalThis.chrome?.runtime?.id;
+  return typeof id === 'string' && id ? id : null;
+}
+
+/** The DNR `condition` for one server's User-Agent rule. */
+export function userAgentRuleCondition(
+  domains: string[],
+  initiator: string | null = extensionInitiatorDomain(),
+): chrome.declarativeNetRequest.RuleCondition {
+  return {
+    requestDomains: domains,
+    resourceTypes: ['xmlhttprequest' as chrome.declarativeNetRequest.ResourceType],
+    ...(initiator ? { initiatorDomains: [initiator] } : {}),
+  };
+}
 
 /**
  * e621 and several Gelbooru-family instances require (or strongly prefer) a
@@ -24,7 +49,7 @@ export function buildUserAgentRules(servers: ServerConfig[], settings: Extension
   const seen = new Set<string>();
   servers.forEach((server, index) => {
     const adapter = getAdapter(server.siteType);
-    if (!adapter || !isUsableServer(server)) return;
+    if (!adapter) return;
     const host = hostOf(server.baseUrl);
     if (!host || seen.has(host)) return;
     const userAgent = effectiveUserAgent(adapter, server);
@@ -62,10 +87,7 @@ export async function syncUserAgentRules(servers: ServerConfig[], settings: Exte
           },
         ],
       },
-      condition: {
-        requestDomains: rule.domains,
-        resourceTypes: ['xmlhttprequest' as chrome.declarativeNetRequest.ResourceType],
-      },
+      condition: userAgentRuleCondition(rule.domains),
     }));
     await dnr.updateDynamicRules({
       removeRuleIds,

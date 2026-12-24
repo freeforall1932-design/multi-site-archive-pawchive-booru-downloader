@@ -4,17 +4,42 @@
  * The panel's search box takes what the user typed; the settings add two layers
  * the sites themselves understand:
  *
- *  - **Global tag suffix** - extra tags appended to booru searches.
- *  - **Tag blacklist** - tags excluded from booru searches, spelled the portable
+ *  - **Global tag suffix** - extra tags appended to every search.
+ *  - **Tag blacklist** - tags excluded from every search, spelled the portable
  *    way (`-tag`) that e621, Danbooru and Gelbooru all accept.
  *
- * These rules are used across panel, popup and options booru searches; Pawchive
- * creator/title queries use a different syntax and are passed through unchanged.
+ * Both are applied *before* the adapter sees the query, so every surface (panel
+ * listing, popup quick search, options Browse) gets identical behaviour.
  */
+
+/** How a site wants search terms separated. */
+export type QuerySeparator = 'space' | 'comma';
+
+/**
+ * Sites whose search syntax separates terms with commas, so a tag may itself
+ * contain a space (`twilight sparkle`, `my little pony`).
+ *
+ * Splitting such a query on whitespace and re-joining it with spaces turned
+ * `safe, twilight sparkle` into four separate terms - which is why comma-syntax
+ * sites returned nothing for a perfectly good query.
+ */
+export const COMMA_QUERY_SITE_TYPES: ReadonlySet<string> = new Set([
+  'derpibooru',
+  'furbooru',
+  'ponybooru',
+  'philomena',
+  'hydrus',
+]);
+
+export function querySeparatorFor(siteType: string | null | undefined): QuerySeparator {
+  return siteType && COMMA_QUERY_SITE_TYPES.has(siteType) ? 'comma' : 'space';
+}
 
 export interface SearchTagInput {
   /** What the user typed, in the site's own tag syntax. */
   tags: string;
+  /** Term separator the target site uses. Defaults to spaces. */
+  separator?: QuerySeparator;
   /** Space/comma separated tags to exclude. */
   blacklist?: string;
   /** Space/comma separated tags to append. */
@@ -36,10 +61,11 @@ export interface ComposedSearch {
 const SPLIT = /[\s,]+/;
 const NEGATIVE = /^-/;
 
-function tokenize(value: string | undefined): string[] {
+function tokenize(value: string | undefined, separator: QuerySeparator = 'space'): string[] {
   if (!value) return [];
-  return value
-    .split(SPLIT)
+  // Comma-syntax sites keep the space *inside* a tag, so only commas split there.
+  const parts = separator === 'comma' ? value.split(',') : value.split(SPLIT);
+  return parts
     .map((token) => token.trim())
     .filter(Boolean);
 }
@@ -52,8 +78,14 @@ function tokenize(value: string | undefined): string[] {
  * user already negated are kept once.
  */
 export function composeSearchTags(input: SearchTagInput): ComposedSearch {
-  const requested = tokenize(input.tags);
-  const suffix = tokenize(input.globalSuffix).filter((token) => !NEGATIVE.test(token));
+  const separator = input.separator ?? 'space';
+  const requested = tokenize(input.tags, separator);
+  // A suffix the user typed as `-gore` is an exclusion; keeping it in the
+  // positive list (or dropping it) silently widened the search.
+  const suffix = tokenize(input.globalSuffix);
+  const suffixNegatives = suffix.filter((token) => NEGATIVE.test(token));
+  // The blacklist is one tag (or `-tag`) per whitespace/comma-separated entry,
+  // whatever the target site's own syntax is.
   const blacklist = tokenize(input.blacklist).map((token) => token.replace(/^-+/, '')).filter(Boolean);
 
   const lowered = (value: string) => value.toLowerCase();
@@ -72,7 +104,11 @@ export function composeSearchTags(input: SearchTagInput): ComposedSearch {
 
   const negatives: string[] = [];
   const seenNegatives = new Set<string>();
-  for (const token of [...requested.filter((entry) => NEGATIVE.test(entry)), ...blacklist.map((entry) => `-${entry}`)]) {
+  for (const token of [
+    ...requested.filter((entry) => NEGATIVE.test(entry)),
+    ...suffixNegatives,
+    ...blacklist.map((entry) => `-${entry}`),
+  ]) {
     const bare = token.replace(/^-+/, '');
     const key = lowered(bare);
     if (seenNegatives.has(key)) continue;
@@ -82,9 +118,9 @@ export function composeSearchTags(input: SearchTagInput): ComposedSearch {
 
   const all = [...positives, ...negatives];
   return {
-    tags: all.join(' ').trim(),
+    tags: all.join(separator === 'comma' ? ', ' : ' ').trim(),
     requested,
-    appended: suffix,
+    appended: suffix.filter((token) => !NEGATIVE.test(token)),
     excluded: negatives.map((token) => token.replace(/^-+/, '')),
     empty: all.length === 0,
   };

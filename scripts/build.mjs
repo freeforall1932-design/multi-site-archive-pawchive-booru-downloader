@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, readdir, copyFile, rm, stat, writeFile, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { generateIcons } from './make-icons.mjs';
+import { moduleSyntaxLeft, toClassicScript } from './content-script.mjs';
 
 const root = process.cwd();
 const srcDir = path.join(root, 'src');
@@ -55,6 +56,28 @@ async function copyStaticAssets() {
   return copied;
 }
 
+/**
+ * Content scripts are classic scripts: strip the `export {};` TypeScript leaves
+ * behind for type-only modules, and fail the build if any other module syntax
+ * survived (that would abort parsing in Chrome and the button would never
+ * appear). See scripts/content-script.mjs.
+ */
+async function makeContentScriptsClassic() {
+  const manifest = JSON.parse(await readFile(path.join(srcDir, 'manifest.json'), 'utf8'));
+  const entries = Array.isArray(manifest.content_scripts) ? manifest.content_scripts : [];
+  const files = [...new Set(entries.flatMap((entry) => (Array.isArray(entry.js) ? entry.js : [])))];
+  for (const relative of files) {
+    const target = path.join(distDir, relative);
+    const original = await readFile(target, 'utf8');
+    const classic = toClassicScript(original);
+    if (moduleSyntaxLeft(classic)) {
+      throw new Error(`${relative} is a content script but still contains import/export statements - Chrome loads content scripts as classic scripts`);
+    }
+    if (classic !== original) await writeFile(target, classic);
+  }
+  return files.length;
+}
+
 async function writeBuildInfo() {
   const manifest = JSON.parse(await readFile(path.join(root, 'src', 'manifest.json'), 'utf8'));
   const info = {
@@ -78,12 +101,15 @@ async function main() {
   console.log('• copying static assets…');
   const copied = await copyStaticAssets();
 
+  console.log('• compiling content scripts as classic scripts…');
+  const contentScripts = await makeContentScriptsClassic();
+
   console.log('• generating icons…');
   const icons = await generateIcons(path.join(distDir, 'icons'));
 
   await writeBuildInfo();
 
-  console.log(`✓ Built ${path.relative(root, distDir)} (${copied} static file(s), ${icons.length} icon(s))`);
+  console.log(`✓ Built ${path.relative(root, distDir)} (${copied} static file(s), ${icons.length} icon(s), ${contentScripts} content script(s))`);
   if (!(await exists(path.join(distDir, 'manifest.json')))) {
     console.warn('! dist/manifest.json is missing - the extension will not load');
     process.exitCode = 1;

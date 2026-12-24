@@ -18,7 +18,7 @@ import {
 } from './base.js';
 import { hostMatchesPattern, splitTags, unique } from '../shared/util.js';
 
-export const MOEBOORU_VERSION = '0.1.0';
+export const MOEBOORU_VERSION = '0.2.0';
 
 /** Moebooru ratings: s / q / e (same vocabulary as e621, same as legacy Danbooru 1). */
 const SITE_RATING_TOKENS = ['s', 'q', 'e'] as const;
@@ -73,7 +73,7 @@ function credentialsFor(ctx: AdapterContext): { login: string; passwordHash: str
 function classifyFailure(snapshot: HttpResponseSnapshot, displayName: string): AdapterFailure | null {
   const generic = classifyStatus(snapshot, displayName);
   if (generic) return generic;
-  const words = detectAuthWordsInBody(snapshot.bodyText);
+  const words = detectAuthWordsInBody(snapshot.bodyText, snapshot.status);
   if (words) return words;
   // Moebooru answers `{"success":false,"reason":"..."}` with HTTP 200/403 in some cases.
   const trimmed = snapshot.bodyText.trim();

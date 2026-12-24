@@ -48,7 +48,15 @@ describe('Gelbooru adapter - requests', () => {
     expect(url.searchParams.get('json')).toBe('1');
     expect(url.searchParams.get('tags')).toBe('cat');
     expect(url.searchParams.get('limit')).toBe('40');
-    expect(url.searchParams.get('pid')).toBe('2');
+    // DAPI `pid` is zero-based, so a 1-based page 2 is pid=1.
+    expect(url.searchParams.get('pid')).toBe('1');
+  });
+
+  it('asks for pid 0 (the newest page) when page 1 is requested', () => {
+    const url = new URL(gelbooruAdapter.buildSearchRequest(context(), { tags: 'cat', page: 1 }).url);
+    expect(url.searchParams.get('pid')).toBe('0');
+    const defaulted = new URL(gelbooruAdapter.buildSearchRequest(context(), { tags: 'cat' }).url);
+    expect(defaulted.searchParams.get('pid')).toBe('0');
   });
 
   it('sends credentials as query parameters (documented method)', () => {

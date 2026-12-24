@@ -20,7 +20,7 @@ import {
 } from './base.js';
 import { hostMatchesPattern, splitTags, unique } from '../shared/util.js';
 
-export const E621_VERSION = '0.1.0';
+export const E621_VERSION = '0.2.0';
 export const E621_DEFAULT_BASE = 'https://e621.net';
 export const E621_SAFE_BASE = 'https://e926.net';
 
@@ -86,16 +86,25 @@ function interpretAuthProbe(snapshot: HttpResponseSnapshot, ctx: AdapterContext)
 }
 
 function classifyFailure(snapshot: HttpResponseSnapshot): AdapterFailure | null {
-  return classifyStatus(snapshot, 'e621') ?? detectAuthWordsInBody(snapshot.bodyText);
+  return classifyStatus(snapshot, 'e621') ?? detectAuthWordsInBody(snapshot.bodyText, snapshot.status);
 }
 
-/** e621 exposes tags either as a category map (modern legacy/v2) or flat strings. */
+/**
+ * e621 exposes tags in three shapes:
+ *
+ *  - a bare array of tag names (the API default since 2026-11-13, no categories),
+ *  - a category map (`{ general: [...], artist: [...] }`, what `mode=extended`
+ *    and the legacy format return),
+ *  - flat `tag_string_*` columns (pre-2026 API v1).
+ */
 function extractTags(post: Record<string, unknown>): { tags: string[]; categories: Record<string, string[]> } {
   const categories: Record<string, string[]> = {};
   const tagsRaw = post.tags;
   if (typeof tagsRaw === 'string') {
     categories.general = splitTags(tagsRaw);
-  } else if (tagsRaw && typeof tagsRaw === 'object' && !Array.isArray(tagsRaw)) {
+  } else if (Array.isArray(tagsRaw)) {
+    categories.general = tagsRaw.filter((tag): tag is string => typeof tag === 'string' && !!tag.trim());
+  } else if (tagsRaw && typeof tagsRaw === 'object') {
     for (const [category, value] of Object.entries(tagsRaw as Record<string, unknown>)) {
       if (Array.isArray(value)) {
         categories[category] = value.filter((tag): tag is string => typeof tag === 'string' && !!tag.trim());
@@ -121,19 +130,60 @@ function extractTags(post: Record<string, unknown>): { tags: string[]; categorie
   return { tags: unique(Object.values(categories).flat()), categories };
 }
 
+/**
+ * Normalise one post from either API generation:
+ *
+ * - current (since 2026-11-13): `files.{meta,original,preview,sample,video}`,
+ *   `stats.{score,fav_count}`, `relationships.parent_id`, `has.sample`, and a flat
+ *   `tags` array unless `mode=extended` was requested;
+ * - legacy (`?v1=true`, removed around May 2027): `file`, `preview`, `sample`,
+ *   `score`, `has_sample`, `parent_id`, `tag_string_*`.
+ *
+ * Reading only the legacy group is what made every live e621 post arrive with an
+ * empty `fileUrl` and no tags after the switch.
+ */
 function normalizePost(raw: unknown, ctx: AdapterContext): BooruPost {
   const post = asRecord(raw);
   if (!post) throw shapeError('e621 post', 'post entry was not an object');
+  // Legacy groups.
   const file = pickGroup(post, 'file');
   const preview = pickGroup(post, 'preview');
   const sample = pickGroup(post, 'sample');
+  // Current groups.
+  const files = pickGroup(post, 'files');
+  const meta = pickGroup(files, 'meta');
+  const original = pickGroup(files, 'original');
+  const filePreview = pickGroup(files, 'preview');
+  const fileSample = pickGroup(files, 'sample');
+  const fileVideo = pickGroup(files, 'video');
+  const stats = pickGroup(post, 'stats');
+  const has = pickGroup(post, 'has');
+  const relationships = pickGroup(post, 'relationships');
 
   const id = pickString(post, 'id') ?? '';
-  const ext = ((pickString(file, 'ext') ?? pickString(post, 'file_ext') ?? '') as string).toLowerCase() || null;
-  const fileUrl = absolutize(ctx.baseUrl, pickString(file, 'url') ?? pickString(post, 'file_url')) ?? '';
-  const previewUrl = absolutize(ctx.baseUrl, pickString(preview, 'url') ?? pickString(post, 'preview_url')) ?? fileUrl;
-  const sampleHas = pickBoolean(sample, 'has') ?? pickBoolean(post, 'has_sample');
-  const sampleUrl = sampleHas === false ? null : absolutize(ctx.baseUrl, pickString(sample, 'url') ?? pickString(post, 'sample_url'));
+  const ext = ((pickString(meta, 'ext') ?? pickString(file, 'ext') ?? pickString(post, 'file_ext') ?? '') as string).toLowerCase() || null;
+  const fileUrl = absolutize(ctx.baseUrl, pickString(original, 'url') ?? pickString(file, 'url') ?? pickString(post, 'file_url')) ?? '';
+  const previewUrl =
+    absolutize(
+      ctx.baseUrl,
+      pickString(filePreview, 'url') ??
+        pickString(filePreview, 'jpg') ??
+        pickString(filePreview, 'webp') ??
+        pickString(preview, 'url') ??
+        pickString(post, 'preview_url'),
+    ) ?? fileUrl;
+  const sampleHas = pickBoolean(has, 'sample') ?? pickBoolean(sample, 'has') ?? pickBoolean(post, 'has_sample');
+  const sampleUrl =
+    sampleHas === false
+      ? null
+      : absolutize(
+          ctx.baseUrl,
+          pickString(fileSample, 'url') ??
+            pickString(fileSample, 'jpg') ??
+            pickString(fileSample, 'webp') ??
+            pickString(sample, 'url') ??
+            pickString(post, 'sample_url'),
+        );
 
   const { tags, categories } = extractTags(post);
   const rawRating = pickString(post, 'rating');
@@ -143,7 +193,13 @@ function normalizePost(raw: unknown, ctx: AdapterContext): BooruPost {
     : splitTags(typeof sourcesRaw === 'string' ? sourcesRaw : '');
 
   const scoreGroup = pickGroup(post, 'score');
-  const score = pickNumber(scoreGroup, 'total') ?? pickNumber(post, 'score');
+  const statsScore = pickGroup(stats, 'score');
+  const score = pickNumber(statsScore, 'total') ?? pickNumber(scoreGroup, 'total') ?? pickNumber(post, 'score');
+  const childrenRaw = relationships?.children ?? post.has_children;
+  const hasChildren =
+    Array.isArray(childrenRaw) ? childrenRaw.length > 0 : pickBoolean(relationships, 'children') ?? pickBoolean(post, 'has_children') ?? false;
+  const videoHas = pickBoolean(fileVideo, 'has');
+  const isVideo = videoHas === true || (!!ext && ['webm', 'mp4'].includes(ext));
 
   return {
     serverId: ctx.server.id,
@@ -153,10 +209,10 @@ function normalizePost(raw: unknown, ctx: AdapterContext): BooruPost {
     fileUrl,
     previewUrl,
     sampleUrl,
-    width: pickNumber(file, 'width') ?? pickNumber(post, 'width'),
-    height: pickNumber(file, 'height') ?? pickNumber(post, 'height'),
+    width: pickNumber(original, 'width') ?? pickNumber(file, 'width') ?? pickNumber(post, 'width'),
+    height: pickNumber(original, 'height') ?? pickNumber(file, 'height') ?? pickNumber(post, 'height'),
     ext,
-    sizeBytes: pickNumber(file, 'size') ?? pickNumber(post, 'file_size'),
+    sizeBytes: pickNumber(meta, 'size') ?? pickNumber(file, 'size') ?? pickNumber(post, 'file_size'),
     rating: normalizeRating(rawRating),
     rawRating,
     tags,
@@ -164,13 +220,13 @@ function normalizePost(raw: unknown, ctx: AdapterContext): BooruPost {
     artistTags: categories.artist ?? [],
     characterTags: categories.character ?? [],
     score,
-    md5: pickString(file, 'md5') ?? pickString(post, 'md5'),
+    md5: pickString(meta, 'md5') ?? pickString(file, 'md5') ?? pickString(post, 'md5'),
     sources,
     createdAt: pickString(post, 'created_at'),
-    isVideo: !!ext && ['webm', 'mp4'].includes(ext),
-    isAnimated: !!ext && ['gif', 'webm', 'mp4', 'swf'].includes(ext),
-    parentId: pickString(post, 'parent_id'),
-    hasChildren: pickBoolean(post, 'has_children') ?? false,
+    isVideo,
+    isAnimated: isVideo || (!!ext && ['gif', 'swf'].includes(ext)),
+    parentId: pickString(relationships, 'parent_id') ?? pickString(post, 'parent_id'),
+    hasChildren,
     description: pickString(post, 'description'),
   };
 }
@@ -266,6 +322,9 @@ export const e621Adapter: BooruAdapter = {
     const params = new URLSearchParams();
     if (tags) params.set('tags', tags);
     params.set('limit', String(limit));
+    // Without this the response carries one flat tag list and the artist /
+    // character / copyright columns (and `{artist}` in file names) are empty.
+    params.set('mode', 'extended');
     const page = spec.pageToken ?? (spec.page !== undefined && spec.page !== null ? String(spec.page) : null);
     if (page) params.set('page', page);
     const bare: HttpRequestSpec = {
@@ -280,7 +339,11 @@ export const e621Adapter: BooruAdapter = {
 
   buildPostRequest(ctx, postId): HttpRequestSpec {
     const bare: HttpRequestSpec = {
-      url: `${ctx.baseUrl}/posts/${encodeURIComponent(postId)}.json`,
+      // `mode=extended` keeps `tags` grouped by category (general / artist /
+      // character / copyright / species / contributor / lore / meta / invalid);
+      // without it a single post has one flat list and the artist + character
+      // columns (and `{artist}` in file names) are empty.
+      url: `${ctx.baseUrl}/posts/${encodeURIComponent(postId)}.json?mode=extended`,
       method: 'GET',
       headers: { Accept: 'application/json' },
       tag: 'e621',

@@ -18,7 +18,7 @@ import {
 } from './base.js';
 import { hostMatchesPattern, splitTags, unique } from '../shared/util.js';
 
-export const GELBOORU_VERSION = '0.1.0';
+export const GELBOORU_VERSION = '0.2.0';
 export const GELBOORU_DEFAULT_BASE = 'https://gelbooru.com';
 
 /** Gelbooru ratings: general / sensitive / questionable / explicit. */
@@ -98,7 +98,7 @@ function credentialsFor(ctx: AdapterContext): { apiKey: string; userId: string }
 function classifyFailure(snapshot: HttpResponseSnapshot, displayName: string): AdapterFailure | null {
   const generic = classifyStatus(snapshot, displayName);
   if (generic) return generic;
-  const words = detectAuthWordsInBody(snapshot.bodyText);
+  const words = detectAuthWordsInBody(snapshot.bodyText, snapshot.status);
   if (words) return words;
   // rule34.xxx answers 200 with a bare JSON string when api_key/user_id are missing.
   if (/missing authentication|authentication required/i.test(snapshot.bodyText.slice(0, 200))) {
@@ -258,7 +258,8 @@ export function createGelbooruLikeAdapter(options: GelbooruLikeOptions): BooruAd
       url: gelbooruSearchUrl(ctx.baseUrl, {
         tags: tags || undefined,
         limit,
-        pid: spec.page ?? 0,
+        // DAPI `pid` counts from 0, while every caller passes a 1-based page.
+        pid: Math.max(0, (spec.page ?? 1) - 1),
         ...(credentialsFor(ctx) ? { credentials: credentialsFor(ctx)! } : {}),
       }),
       method: 'GET',

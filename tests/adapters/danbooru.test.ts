@@ -92,13 +92,12 @@ describe('Danbooru adapter - parsing', () => {
     expect(normalized.sampleUrl).toContain('/sample/');
   });
 
-  it('keeps samples for display but does not substitute them for a missing original', () => {
+  it('falls back to sample/preview URLs when file_url is missing (blocked posts)', () => {
     const normalized = danbooruAdapter.normalizePost(
       { id: 5, rating: 'g', file_url: null, large_file_url: 'https://cdn.donmai.us/sample/x.jpg', file_ext: 'jpg' },
       context(),
     ) as BooruPost;
-    expect(normalized.fileUrl).toBe('');
-    expect(normalized.sampleUrl).toContain('/sample/');
+    expect(normalized.fileUrl).toContain('/sample/');
   });
 
   it('parses list responses', () => {

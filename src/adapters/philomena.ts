@@ -5,7 +5,7 @@ import type { BooruPost, Rating, RouteMatch, SearchResult, SearchSpec, SiteType 
 import { absolutize, accountInfo, asRecord, classifyStatus, detectAuthWordsInBody, pickBoolean, pickGroup, pickNumber, pickString, readJson, shapeError } from './base.js';
 import { hostMatchesPattern, splitTags, unique } from '../shared/util.js';
 
-export const PHILOMENA_VERSION = '0.1.0';
+export const PHILOMENA_VERSION = '0.2.0';
 
 /**
  * Philomena ratings are plain tags, exactly one per image. They are richer than
@@ -89,7 +89,7 @@ function filterIdFor(ctx: AdapterContext, options: PhilomenaOptions): string | n
 function classifyFailure(snapshot: HttpResponseSnapshot, displayName: string): AdapterFailure | null {
   const generic = classifyStatus(snapshot, displayName);
   if (generic) return generic;
-  return detectAuthWordsInBody(snapshot.bodyText);
+  return detectAuthWordsInBody(snapshot.bodyText, snapshot.status);
 }
 
 function normalizeRating(raw: unknown): Rating {

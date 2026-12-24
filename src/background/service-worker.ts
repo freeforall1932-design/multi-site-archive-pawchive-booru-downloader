@@ -2,8 +2,8 @@
  * MV3 background service worker.
  *
  * Responsibilities:
- *  - handle API requests (images and Chrome Downloads can also contact hosts)
- *  - own stored profile credentials (server views are masked; typed drafts are not)
+ *  - own every network request (the extension has host permissions, pages do not)
+ *  - own stored credentials (the UI only ever receives masked views)
  *  - answer UI/content-script messages through the shared router
  *  - keep declarativeNetRequest User-Agent rules in sync with saved servers
  *
@@ -11,8 +11,8 @@
  */
 import { registerBuiltinAdapters } from '../adapters/index.js';
 import { BooruClient } from '../core/client.js';
-import { ChromeDownloader, PawchivePacedDownloader } from '../core/downloads.js';
-import type { UiRequest } from '../core/messages.js';
+import { ChromeDownloader } from '../core/downloads.js';
+import { isTrustedSender, needsTrustedSender, type UiRequest } from '../core/messages.js';
 import { DownloadHistoryStore, SearchHistoryStore } from '../core/history.js';
 import { MirrorLinkStore } from '../core/link-store.js';
 import { TaskStore } from '../core/task-store.js';
@@ -36,25 +36,12 @@ const servers = new ServerStore(area);
 const http = new HttpClient({ maxRetries: 3 });
 const validation = new ValidationService(http);
 const client = new BooruClient({ servers, settings, http, validation });
-const downloader = new PawchivePacedDownloader(new ChromeDownloader());
+const downloader = new ChromeDownloader();
 const history = new DownloadHistoryStore(area);
 const searches = new SearchHistoryStore(area);
 const links = new MirrorLinkStore(area);
 const tasks = new TaskStore(area);
 const queue = new DownloadQueue({ storage: area, client, servers, settings, downloader, history, links, tasks });
-
-// MV3 listeners must be registered synchronously on every worker startup. The
-// ID is persisted by the queue; a search after registration closes the race in
-// which Chrome finishes before the start callback returns or storage is written.
-globalThis.chrome?.downloads?.onChanged?.addListener((delta) => {
-  void queue.handleDownloadChanged(delta.id).catch(() => console.warn('[booru] download reconciliation failed; it will be retried.'));
-});
-globalThis.chrome?.downloads?.onErased?.addListener((id) => {
-  void queue.handleDownloadChanged(id).catch(() => console.warn('[booru] erased download reconciliation failed; it will be retried.'));
-});
-void queue.recover().catch(() => console.warn('[booru] queue recovery failed; open the queue to retry.'));
-// Clean old Hydrus key-bearing history URLs even before the notebook is opened.
-void history.list().catch(() => console.warn('[booru] history cleanup failed; opening history will retry it.'));
 
 const handle = createRouter({
   client,
@@ -104,6 +91,22 @@ async function applyUiMode(reason: string): Promise<void> {
   console.info(`[booru] toolbar opens ${usePanel ? 'the side panel' : 'the popup'} (${reason})`);
 }
 
+/**
+ * Apply Settings → "Retries per request" to the shared client.
+ *
+ * The client is a module singleton, so a one-time constructor argument would
+ * freeze the value the profile happened to have at install time.
+ */
+async function applyRetryBudget(reason: string): Promise<void> {
+  try {
+    const current = await settings.get();
+    http.setMaxRetries(current.maxRetries);
+    console.info(`[booru] retry budget ${http.retries} (reason: ${reason})`);
+  } catch (error) {
+    console.warn('[booru] retry budget could not be read:', error instanceof Error ? error.message : String(error));
+  }
+}
+
 async function refreshUserAgentRules(reason: string): Promise<void> {
   try {
     const [currentSettings, currentServers] = await Promise.all([settings.get(), servers.list()]);
@@ -122,6 +125,7 @@ globalThis.chrome?.runtime?.onInstalled?.addListener((details) => {
   void (async () => {
     await migrateStorage(area);
     await applyUiMode(`install:${details.reason}`);
+    await applyRetryBudget(`install:${details.reason}`);
     await refreshUserAgentRules(`install:${details.reason}`);
     const count = await servers.count();
     console.info(`[booru] Booru Server Manager ${VERSION} ready - ${count} saved server profile(s)`);
@@ -131,6 +135,7 @@ globalThis.chrome?.runtime?.onInstalled?.addListener((details) => {
 globalThis.chrome?.runtime?.onStartup?.addListener(() => {
   void (async () => {
     await applyUiMode('startup');
+    await applyRetryBudget('startup');
     await refreshUserAgentRules('startup');
   })();
 });
@@ -138,6 +143,8 @@ globalThis.chrome?.runtime?.onStartup?.addListener(() => {
 // The worker starts cold for every message burst, so re-apply the stored choice
 // on load: a `popup`-mode profile must not lose its popup after a restart.
 void applyUiMode('worker-start');
+// The worker is cold on every message burst; the stored budget wins over the default.
+void applyRetryBudget('worker-start');
 
 // Another context wrote settings/servers: drop caches so the worker re-reads them.
 globalThis.chrome?.storage?.onChanged?.addListener((changes, areaName) => {
@@ -147,15 +154,28 @@ globalThis.chrome?.storage?.onChanged?.addListener((changes, areaName) => {
   if (STORAGE_KEYS.history in changes) history.invalidate();
   if (STORAGE_KEYS.searches in changes) searches.invalidate();
   if (STORAGE_KEYS.settings in changes) {
-    const next = changes[STORAGE_KEYS.settings]?.newValue as { uiMode?: string } | undefined;
+    const next = changes[STORAGE_KEYS.settings]?.newValue as { uiMode?: string; maxRetries?: number } | undefined;
     if (next?.uiMode) void applyUiMode('settings-change');
+    if (typeof next?.maxRetries === 'number') http.setMaxRetries(next.maxRetries);
   }
 });
 
-globalThis.chrome?.runtime?.onMessage?.addListener((message, _sender, sendResponse) => {
+globalThis.chrome?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
   const request = message as UiRequest;
   if (!request || typeof request !== 'object' || typeof (request as { type?: unknown }).type !== 'string') {
     return false;
+  }
+  if (needsTrustedSender(request) && !isTrustedSender(sender, globalThis.chrome!.runtime.getURL(''), globalThis.chrome!.runtime.id)) {
+    // Coming from a content script: the page next to it may be hostile.
+    sendResponse({
+      ok: false,
+      error: {
+        kind: 'blocked' as const,
+        message: 'This request is only accepted from the extension’s own pages',
+        hint: 'Open the side panel or the options page and try again.',
+      },
+    });
+    return true;
   }
   void handle(request).then(sendResponse);
   return true; // keep the message channel open for the async response

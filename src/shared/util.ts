@@ -48,11 +48,15 @@ export function joinTags(tags: string[]): string {
 
 /** Ensure a base URL is a clean absolute origin(+path) with no trailing slash. */
 export function normalizeBaseUrl(raw: string): string {
-  const trimmed = (raw ?? '').trim();
+  let trimmed = (raw ?? '').trim();
   if (!trimmed) return '';
+  // `https:/e621.net` and `https:///e621.net` are typos people make when pasting
+  // from a browser bar; repairing them here keeps the stored URL usable.
+  trimmed = trimmed.replace(/^([a-z][a-z0-9+.-]*):\/+([^/])/i, '$1://$2');
   const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
   try {
     const url = new URL(withScheme);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return trimmed;
     url.hash = '';
     url.search = '';
     let pathname = url.pathname.replace(/\/+$/, '');
@@ -136,63 +140,28 @@ export function redactUrl(raw: string): string {
   try {
     const url = new URL(raw);
     let touched = false;
-    const secretNames = new Set(SECRET_KEYS.map((key) => key.toLowerCase()));
-    for (const key of [...url.searchParams.keys()]) {
-      if (secretNames.has(key.toLowerCase())) {
+    for (const key of SECRET_KEYS) {
+      if (url.searchParams.has(key)) {
         url.searchParams.set(key, '***');
         touched = true;
       }
-    }
-    // Pawchive temporary downloads use `s` as a bearer signature. Do not
-    // redact generic `s` parameters globally: booru DAPI uses `s=post`.
-    if (/(?:^|\.)pawchive\.(?:pw|st)$/i.test(url.hostname) && url.searchParams.has('s')) {
-      url.searchParams.set('s', '***');
-      touched = true;
     }
     if (url.username || url.password) {
       url.username = '';
       url.password = '';
       touched = true;
     }
-    // Share-link fragments can be bearer/decryption keys. Exported links keep
-    // them, but diagnostics and logs must never expose them.
-    if (url.hash) {
-      url.hash = '#***';
-      touched = true;
-    }
     return touched ? url.toString() : raw;
   } catch {
-    return raw.replace(/([?&](?:api_key|apikey|login|password_hash|token)=)[^&#]*/gi, '$1***').replace(/#.*/, '#***');
+    return raw.replace(/([?&](?:api_key|apikey|login|password_hash|token)=)[^&]*/gi, '$1***');
   }
-}
-
-/** Remove old Hydrus bearer parameters while retaining other URL data and fragments. */
-export function stripHydrusCredentials(raw: string): string {
-  try {
-    const url = new URL(raw);
-    let changed = false;
-    for (const name of [...url.searchParams.keys()]) {
-      if (/^hydrus-client-api-(?:access|session)-key$/i.test(name)) {
-        url.searchParams.delete(name);
-        changed = true;
-      }
-    }
-    return changed ? url.toString() : raw;
-  } catch {
-    return raw;
-  }
-}
-
-/** Redact URL secrets when a browser/network error embeds a URL in free text. */
-export function redactUrlsInText(text: string): string {
-  return text.replace(/https?:\/\/[^\s<>"'`]+/gi, (url) => redactUrl(url));
 }
 
 /** Redact any credential-looking header values. */
 export function redactHeaders(headers: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(headers)) {
-    out[key] = /^(authorization|cookie|x-api-key|api-key|hydrus-client-api-access-key|hydrus-client-api-session-key)$/i.test(key) ? '***' : value;
+    out[key] = /^(authorization|cookie|x-api-key|api-key)$/i.test(key) ? '***' : value;
   }
   return out;
 }

@@ -37,12 +37,20 @@ export type UiRequest =
   | { type: 'servers/import'; payload: { json: string; includeSecrets?: boolean } }
   | { type: 'browse/search'; payload: { serverId: string | null; spec: SearchSpec } }
   | { type: 'posts/get'; payload: { serverId: string | null; postId: string } }
-  | { type: 'posts/thumbnail'; payload: { serverId: string; postId: string } }
   | { type: 'posts/resolveUrl'; payload: { url: string } }
   | { type: 'posts/download'; payload: { serverId?: string | null; postId?: string; url?: string } }
   | { type: 'routes/detect'; payload: { url: string } }
   | { type: 'links/list' }
   | { type: 'links/posts'; payload: { serverId: string; query: string; page: number } }
+  | {
+      type: 'links/scanPosts';
+      payload: {
+        serverId: string;
+        posts: Array<{ id: string; postUrl?: string | null; label?: string | null }>;
+        creator?: string | null;
+        taskId?: string | null;
+      };
+    }
   | { type: 'links/scanPost'; payload: { serverId: string; postId: string; postUrl?: string | null; postTitle?: string | null; creator?: string | null; taskId?: string | null } }
   | { type: 'links/queue'; payload: { ids: string[] } }
   | { type: 'links/remove'; payload: { ids: string[] } }
@@ -55,12 +63,23 @@ export type UiRequest =
   | { type: 'tasks/export'; payload: { taskId: string } }
   | { type: 'tasks/run'; payload: { taskId: string; mode?: 'missing' | 'all'; start?: boolean } }
   | { type: 'tasks/pause'; payload: { taskId: string } }
-  | { type: 'tasks/rescan'; payload: { taskId: string; maxPosts?: number } }
+  | {
+      type: 'tasks/rescan';
+      payload: {
+        taskId: string;
+        maxPosts?: number;
+        /**
+         * How long this pass may run before it must answer. The service worker is
+         * killed after ~5 minutes, so the panel asks for bounded slices and keeps
+         * going while `hasMore` says the creator has posts left.
+         */
+        timeBudgetMs?: number;
+      };
+    }
   | { type: 'tasks/remove'; payload: { taskId: string; keepFiles?: boolean } }
   | { type: 'queue/list' }
   | { type: 'queue/enqueue'; payload: { items: EnqueueInput[] } }
   | { type: 'queue/enqueuePosts'; payload: { serverId: string; posts: EnqueueCandidate[] } }
-  | { type: 'queue/enqueuePawchivePost'; payload: { serverId: string; postId: string } }
   | { type: 'queue/enqueueLinks'; payload: { links: EnqueueLinkInput[]; serverId?: string | null } }
   | { type: 'queue/run'; payload?: { itemIds?: string[] } }
   | { type: 'queue/pause' }
@@ -104,13 +123,19 @@ export interface ResponseMap {
   'servers/import': { imported: number; skipped: number; errors: string[] };
   'browse/search': SearchResult;
   'posts/get': BooruPost;
-  'posts/thumbnail': { dataUrl: string };
   'posts/resolveUrl': { post: BooruPost; server: ServerConfigView; route: RouteMatch };
   'posts/download': { filename: string; post: BooruPost; viaFallback: boolean; downloadId: number | null };
   'routes/detect': (RouteMatch & { server: ServerConfigView | null }) | null;
   'links/list': { links: MirrorLink[]; stats: MirrorLinkStats };
   'links/posts': { posts: Array<{ id: string; label: string; postUrl: string }>; hasMore: boolean; totalCount: number | null; page: number };
   'links/scanPost': { added: MirrorLink[]; duplicates: number; total: number };
+  'links/scanPosts': {
+    added: MirrorLink[];
+    duplicates: number;
+    total: number;
+    /** Posts whose payload could not be read; they stay unscanned for the next pass. */
+    failed: number;
+  };
   'links/queue': { queued: number; skipped: number; invalid: number; links: MirrorLink[]; stats: MirrorLinkStats };
   'links/remove': { removed: number; links: MirrorLink[]; stats: MirrorLinkStats };
   'links/clear': { removed: number; links: MirrorLink[]; stats: MirrorLinkStats };
@@ -136,7 +161,6 @@ export interface ResponseMap {
   'queue/list': { summary: QueueSummary; items: QueueItem[]; maxConcurrency: number };
   'queue/enqueue': { added: number; skipped: number; summary: QueueSummary };
   'queue/enqueuePosts': { added: number; skipped: number; summary: QueueSummary };
-  'queue/enqueuePawchivePost': { added: number; skipped: number; unavailable: number; summary: QueueSummary };
   'queue/enqueueLinks': { added: number; skipped: number; invalid: number; summary: QueueSummary };
   'queue/run': { started: boolean; summary: QueueSummary };
   'queue/pause': { summary: QueueSummary };
@@ -194,4 +218,38 @@ export interface DiagnosticsInfo {
     trace: ServerConfig['lastValidationTrace'];
   }>;
   userAgentRules: { ok: boolean; applied: number; error?: string };
+}
+
+/**
+ * Requests that must come from one of the extension's own pages.
+ *
+ * A content script runs next to untrusted page code, and Chrome's messaging
+ * guidance is to treat anything it sends as attacker-crafted. Exporting profiles
+ * with secrets (or importing them) is a privileged action, so those requests are
+ * refused unless the sender is an extension page.
+ */
+export function needsTrustedSender(request: UiRequest): boolean {
+  switch (request.type) {
+    case 'servers/export':
+      return request.payload?.includeSecrets === true;
+    case 'servers/import':
+      return request.payload?.includeSecrets === true;
+    case 'servers/clearCredentials':
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** True when the message came from an extension page, not from a content script. */
+export function isTrustedSender(
+  sender: { url?: string; id?: string } | null | undefined,
+  extensionOrigin: string,
+  extensionId?: string,
+): boolean {
+  // No sender at all means an in-process call (the router used directly).
+  if (!sender) return true;
+  if (extensionId && sender.id && sender.id !== extensionId) return false;
+  if (!sender.url) return false;
+  return sender.url.startsWith(extensionOrigin);
 }
